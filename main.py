@@ -244,6 +244,15 @@ CREATE TABLE IF NOT EXISTS topic_levels (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, branch, outcome)
 );
+CREATE TABLE IF NOT EXISTS level_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    level TEXT NOT NULL,
+    accuracy REAL NOT NULL,
+    at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS student_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -297,7 +306,7 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
            "class_members", "assignments", "submissions", "payments", "report_log",
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
            "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
-           "topic_levels", "student_items", "coach_profiles", "coach_assignments", "coach_notes"]
+           "topic_levels", "level_history", "student_items", "coach_profiles", "coach_assignments", "coach_notes"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -305,7 +314,8 @@ _MIGRATIONS = [("assignments", "video_url", "TEXT"),
                ("help_requests", "reject_reason", "TEXT"),
                ("classes", "stars_public", "INTEGER"),
                ("lessons", "seviye", "TEXT"),
-               ("lesson_videos", "seviye", "TEXT")]
+               ("lesson_videos", "seviye", "TEXT"),
+               ("student_items", "group_level", "TEXT")]
 
 # Şema her değiştiğinde bu değer değişir; uygulama bunu görünce tabloları yeniden kontrol eder
 SCHEMA_VERSION = hashlib.sha1((_SCHEMA_SQLITE + repr(_MIGRATIONS)).encode("utf-8")).hexdigest()[:12]
@@ -907,6 +917,8 @@ def save_topic_level(user_id: int, grade: str, branch: str, outcome: str, accura
         "accuracy = excluded.accuracy, n = excluded.n, updated_at = excluded.updated_at",
         (user_id, (branch or "").strip(), (outcome or "").strip()[:300], grade, lvl, round(float(accuracy), 1), int(n), _now()),
     )
+    _x("INSERT INTO level_history (user_id, branch, outcome, level, accuracy, at) VALUES (?,?,?,?,?,?)",
+       (user_id, (branch or "").strip(), (outcome or "").strip()[:300], lvl, round(float(accuracy), 1), _now()))
     return lvl
 
 
@@ -968,7 +980,8 @@ def _can_reach_student(from_id: int, student_id: int) -> bool:
                    "WHERE m.user_id = ? AND c.teacher_id = ?", (student_id, from_id), one=True))
 
 
-def send_item_to_students(from_id: int, student_ids: List[int], kind: str, item_id: int, note: str = "") -> int:
+def send_item_to_students(from_id: int, student_ids: List[int], kind: str, item_id: int, note: str = "",
+                          group_level: str = "") -> int:
     if not _owns_item(from_id, kind, item_id):
         raise ValueError("Yalnızca onayladığınız dersleri ve kendi videolarınızı gönderebilirsiniz.")
     sent = 0
@@ -977,8 +990,8 @@ def send_item_to_students(from_id: int, student_ids: List[int], kind: str, item_
             continue
         if _q("SELECT id FROM student_items WHERE student_id = ? AND kind = ? AND item_id = ?", (sid, kind, item_id), one=True):
             continue
-        _x("INSERT INTO student_items (student_id, from_id, kind, item_id, note, created_at) VALUES (?,?,?,?,?,?)",
-           (sid, from_id, kind, item_id, (note or "").strip()[:300], _now()))
+        _x("INSERT INTO student_items (student_id, from_id, kind, item_id, note, created_at, group_level) VALUES (?,?,?,?,?,?,?)",
+           (sid, from_id, kind, item_id, (note or "").strip()[:300], _now(), group_level if group_level in LEVELS else None))
         sent += 1
     return sent
 
@@ -1123,7 +1136,147 @@ def coach_overview() -> List[Dict[str, Any]]:
     return rows
 
 
-def short_name(full_name: str) -> str:
+# ------------------------------------------------------------------------------
+# Öğretmen rozetleri: miktarı değil, işe yarayanı ödüllendirir (öğrencinin çözdüğü soru,
+# düzenli takip, öğrencinin ilerlemesi). Kazanılanlar 'badges' tablosuna 't_' önekiyle yazılır.
+# ------------------------------------------------------------------------------
+TEACHER_SOLVED_TARGET = 500
+TEACHER_WEEK_TARGET = 4
+
+
+def _week_monday(week: str) -> Optional[date]:
+    try:
+        y, w = week.split("-W")
+        return date.fromisocalendar(int(y), int(w), 1)
+    except Exception:
+        return None
+
+
+def _longest_week_run(weeks: Iterable[str]) -> int:
+    days = sorted({d for d in (_week_monday(w) for w in weeks) if d})
+    best = run = 0
+    prev: Optional[date] = None
+    for d in days:
+        run = run + 1 if prev and (d - prev).days == 7 else 1
+        best, prev = max(best, run), d
+    return best
+
+
+def teacher_badge_status(teacher_id: int, today: Optional[date] = None) -> Dict[str, Dict[str, Any]]:
+    today = today or date.today()
+    out: Dict[str, Dict[str, Any]] = {}
+
+    shared = _q("SELECT COUNT(*) AS n FROM class_lessons cl JOIN lessons l ON l.id = cl.item_id "
+                "WHERE cl.kind = 'ders' AND l.owner_id = ?", (teacher_id,), one=True)
+    n_shared = int(shared["n"]) if shared else 0
+    out["t_ilk_ders"] = {"earned": n_shared >= 1, "progress": "Henüz paylaşılan ders yok" if not n_shared else f"{n_shared} paylaşım"}
+
+    per_class: Dict[int, set] = {}
+    for r in _q("SELECT a.class_id, a.created_at FROM assignments a JOIN classes c ON c.id = a.class_id WHERE c.teacher_id = ?",
+                (teacher_id,)):
+        try:
+            per_class.setdefault(int(r["class_id"]), set()).add(week_key(date.fromisoformat(str(r["created_at"])[:10])))
+        except Exception:
+            continue
+    best_run = max([_longest_week_run(ws) for ws in per_class.values()] or [0])
+    out["t_rehber"] = {"earned": best_run >= TEACHER_WEEK_TARGET, "progress": f"{min(best_run, TEACHER_WEEK_TARGET)} / {TEACHER_WEEK_TARGET} hafta"}
+
+    solved = _q("SELECT COALESCE(SUM(s.correct + s.wrong), 0) AS n FROM submissions s JOIN assignments a ON a.id = s.assignment_id "
+                "JOIN classes c ON c.id = a.class_id WHERE c.teacher_id = ?", (teacher_id,), one=True)
+    n_solved = int(solved["n"]) if solved else 0
+    out["t_soru_yazari"] = {"earned": n_solved >= TEACHER_SOLVED_TARGET,
+                            "progress": f"{min(n_solved, TEACHER_SOLVED_TARGET)} / {TEACHER_SOLVED_TARGET} soru"}
+
+    # Zamanında koç: o hafta koçluğu süren her öğrenciye not yazılan hafta "tam" sayılır
+    assigns = _q("SELECT student_id, started_at, ends_at FROM coach_assignments WHERE coach_id = ?", (teacher_id,))
+    notes = {(int(n["student_id"]), n["week"]) for n in _q("SELECT student_id, week FROM coach_notes WHERE coach_id = ?", (teacher_id,))}
+    full_weeks: List[str] = []
+    if assigns:
+        first = min(date.fromisoformat(str(a["started_at"])[:10]) for a in assigns)
+        wk = first - timedelta(days=first.weekday())
+        cur_monday = today - timedelta(days=today.weekday())
+        while wk <= cur_monday:
+            key = week_key(wk)
+            due = {int(a["student_id"]) for a in assigns
+                   if str(a["started_at"])[:10] <= (wk + timedelta(days=4)).isoformat() and str(a["ends_at"])[:10] >= wk.isoformat()}
+            if due and all((sid, key) in notes for sid in due):
+                full_weeks.append(key)
+            wk += timedelta(days=7)
+    # Süren hafta henüz bitmediği için seriyi bozmaz
+    coach_run = _longest_week_run(full_weeks)
+    out["t_zamaninda_koc"] = {"earned": coach_run >= TEACHER_WEEK_TARGET,
+                              "progress": "Koçluk öğrencisi yok" if not assigns else f"{min(coach_run, TEACHER_WEEK_TARGET)} / {TEACHER_WEEK_TARGET} hafta"}
+
+    # Gelişim: koçluk süresinde öğrencinin bir konudaki seviyesi yükseldi
+    rank = {"temel": 0, "orta": 1, "ileri": 2}
+    improved = 0
+    for a in assigns:
+        hist = _q("SELECT branch, outcome, level, at FROM level_history WHERE user_id = ? AND at <= ? ORDER BY at, id",
+                  (a["student_id"], a["ends_at"]))
+        low: Dict[Tuple[str, str], int] = {}
+        hit = False
+        for h in hist:
+            k, r = (h["branch"], h["outcome"]), rank.get(h["level"], 0)
+            if k in low and h["at"] >= a["started_at"] and r > low[k]:
+                hit = True
+                break
+            low[k] = min(low.get(k, r), r)
+        improved += 1 if hit else 0
+    out["t_gelisim"] = {"earned": improved >= 1, "progress": f"{improved} öğrenci bir üst seviyeye çıktı" if improved else "Henüz yok"}
+
+    lv_rows = _q("SELECT DISTINCT group_level FROM student_items WHERE from_id = ? AND group_level IS NOT NULL", (teacher_id,))
+    n_lv = len(lv_rows)
+    out["t_seviye"] = {"earned": n_lv >= 2, "progress": f"{min(n_lv, 2)} / 2 seviye grubu"}
+    return out
+
+
+def award_teacher_badges(teacher_id: int) -> List[str]:
+    """Hak edilen öğretmen rozetlerini verir; yeni kazanılanların kodlarını döner."""
+    return [code for code, st_ in teacher_badge_status(teacher_id).items() if st_["earned"] and award_badge(teacher_id, code)]
+
+
+# ------------------------------------------------------------------------------
+# Yönetici: kayıtlı kullanıcılar (şifre özeti hiçbir zaman dışarı verilmez)
+# ------------------------------------------------------------------------------
+def list_users(role: Optional[str] = None, query: str = "", since: Optional[str] = None, limit: int = 2000) -> List[Dict[str, Any]]:
+    where, params = ["1 = 1"], []
+    if role in ROLES:
+        where.append("u.role = ?")
+        params.append(role)
+    if query.strip():
+        where.append("(LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ?)")
+        like = f"%{query.strip().lower()}%"
+        params += [like, like]
+    if since:
+        where.append("u.created_at >= ?")
+        params.append(since)
+    return _q(
+        "SELECT u.id, u.name, u.email, u.role, u.grade, u.created_at, c.name AS child_name, "
+        "(SELECT MAX(a.day) FROM activity_days a WHERE a.user_id = u.id) AS last_active, "
+        "(SELECT COUNT(*) FROM classes k WHERE k.teacher_id = u.id) AS class_count, "
+        "(SELECT COUNT(*) FROM class_members m WHERE m.user_id = u.id) AS joined_classes "
+        "FROM users u LEFT JOIN users c ON c.id = u.parent_of WHERE " + " AND ".join(where) +
+        " ORDER BY u.created_at DESC LIMIT ?",
+        (*params, int(limit)),
+    )
+
+
+def user_signup_stats(today: Optional[date] = None) -> Dict[str, Any]:
+    today = today or date.today()
+    by_role = {r: 0 for r in ROLES}
+    for r in _q("SELECT role, COUNT(*) AS n FROM users GROUP BY role"):
+        by_role[r["role"]] = int(r["n"])
+    since30 = (today - timedelta(days=29)).isoformat()
+    daily = {(today - timedelta(days=k)).isoformat(): 0 for k in range(29, -1, -1)}
+    for r in _q("SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY SUBSTR(created_at, 1, 10)",
+                (since30,)):
+        if r["d"] in daily:
+            daily[r["d"]] = int(r["n"])
+    last7 = sum(v for d, v in daily.items() if d >= (today - timedelta(days=6)).isoformat())
+    return {"total": sum(by_role.values()), "by_role": by_role, "last7": last7, "last30": sum(daily.values()), "daily": daily}
+
+
+def short_student_name(full_name: str) -> str:
     """'Ayşe Nur Kaya' -> 'Ayşe K.' (öğrencilere gösterilen sıralamada soyadı açık yazılmaz)."""
     parts = [p for p in str(full_name or "").split() if p]
     if not parts:
@@ -1159,7 +1312,7 @@ def class_stars(class_id: int, today: Optional[date] = None) -> List[Dict[str, A
         rows.append({
             "user_id": m["id"],
             "name": m["name"],
-            "short": short_name(m["name"]),
+            "short": short_student_name(m["name"]),
             "active_days": len({a["day"] for a in week}),
             "weekly_solved": sum(int(a["solved"] or 0) for a in week),
             "streak": streak([a["day"] for a in mine], today),
@@ -1860,6 +2013,10 @@ db = SimpleNamespace(
     class_members=class_members,
     class_overview=class_overview,
     class_stars=class_stars,
+    list_users=list_users,
+    user_signup_stats=user_signup_stats,
+    teacher_badge_status=teacher_badge_status,
+    award_teacher_badges=award_teacher_badges,
     LEVELS=LEVELS,
     LEVEL_LABELS=LEVEL_LABELS,
     LEVEL_COLORS=LEVEL_COLORS,
@@ -1896,7 +2053,7 @@ db = SimpleNamespace(
     student_shared_videos=student_shared_videos,
     can_view_lesson=can_view_lesson,
     set_class_stars_public=set_class_stars_public,
-    short_name=short_name,
+    short_student_name=short_student_name,
     class_parents=class_parents,
     clean_video_url=clean_video_url,
     configure=configure,
@@ -2009,8 +2166,38 @@ BADGES: Dict[str, Tuple[str, str, str]] = {
 }
 
 
+# Öğretmen rozetleri: (ad, nasıl kazanılır, renk). Koçlukla ilgili olanlar öğrenci ve veliye de gösterilir.
+TEACHER_BADGES: Dict[str, Tuple[str, str, str]] = {
+    "t_ilk_ders": ("İlk Ders", "İlk animasyonlu dersini bir sınıfla paylaş", "#CA8A04"),
+    "t_rehber": ("Sınıfın Rehberi", "Bir sınıfa 4 hafta üst üste ödev ver", "#0D9488"),
+    "t_soru_yazari": ("Güvenilir Soru Yazarı", "Öğrencilerin, ödevlerindeki onaylı sorulardan 500'ünü çözsün", "#1D4ED8"),
+    "t_zamaninda_koc": ("Zamanında Koç", "4 hafta üst üste tüm koçluk öğrencilerine not yaz", "#7C3AED"),
+    "t_gelisim": ("Gelişim Rozeti", "Koçluk öğrencin bir konuda bir üst seviyeye çıksın", "#16A34A"),
+    "t_seviye": ("Seviyeye Göre Öğreten", "Bir kazanımda iki farklı seviye grubuna ayrı içerik gönder", "#DB2777"),
+}
+COACH_BADGE_CODES = ("t_zamaninda_koc", "t_gelisim")
+
 # Her rozetin kendi simgesi (24x24 alan, beyaz çizim; {c} rozetin rengi)
 BADGE_GLYPHS: Dict[str, str] = {
+    # İlk Ders: oynatılan ekran
+    "t_ilk_ders": '<rect x="3.5" y="5" width="17" height="12" rx="2.5" fill="#FFF"/><path d="M10.2 8.2v5.6l4.8-2.8z" fill="{c}"/>'
+                  '<path d="M8.5 20.3h7" stroke="#FFF" stroke-width="2" stroke-linecap="round"/>',
+    # Sınıfın Rehberi: pusula
+    "t_rehber": '<circle cx="12" cy="12" r="8.4" fill="none" stroke="#FFF" stroke-width="2"/>'
+                '<path d="M15.8 8.2 13.4 13.4 8.2 15.8 10.6 10.6z" fill="#FFF"/><circle cx="12" cy="12" r="1.3" fill="{c}"/>',
+    # Güvenilir Soru Yazarı: tikli kâğıt
+    "t_soru_yazari": '<path d="M6 3h8.6L18.5 7v14H6z" fill="#FFF"/><path d="M14.6 3v4h3.9" fill="none" stroke="{c}" stroke-width="1.3"/>'
+                     '<path d="M8.8 13.4l2.3 2.3 4.4-4.7" stroke="{c}" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    # Zamanında Koç: saat
+    "t_zamaninda_koc": '<circle cx="12" cy="13" r="8" fill="#FFF"/><path d="M12 8.6v4.6l3 1.9" stroke="{c}" stroke-width="2.1" fill="none" stroke-linecap="round"/>'
+                       '<path d="M9 2.8h6" stroke="#FFF" stroke-width="2.2" stroke-linecap="round"/>',
+    # Gelişim: yükselen çubuklar ve ok
+    "t_gelisim": '<path d="M5.5 20v-3.5M10 20v-6M14.5 20v-4.5M19 20v-8" stroke="#FFF" stroke-width="2.6" stroke-linecap="round"/>'
+                 '<path d="M4.5 11.5 9.5 7l3.4 2.8 5.6-5" stroke="#FFF" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+                 '<path d="M15.8 4.6h3v3" stroke="#FFF" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    # Seviyeye Göre Öğreten: üç basamak
+    "t_seviye": '<path d="M3.5 20h5v-5h5v-5h5V5h2" stroke="#FFF" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>'
+                '<circle cx="6" cy="11.5" r="1.7" fill="#FFF"/>',
     # İlk Adım: bayrak
     "ilk_deneme": '<path d="M7.5 20.5V3.8" stroke="#FFF" stroke-width="2" stroke-linecap="round"/>'
                   '<path d="M7.5 4.5h10.2l-2.6 3.7 2.6 3.8H7.5z" fill="#FFF"/>',
@@ -2178,6 +2365,8 @@ def suggest_difficulty(recent_accuracies: List[float], current: str = "Orta-Zor"
 
 gamify = SimpleNamespace(
     BADGES=BADGES,
+    TEACHER_BADGES=TEACHER_BADGES,
+    COACH_BADGE_CODES=COACH_BADGE_CODES,
     badge_icon=badge_icon,
     badge_glyph=badge_glyph,
     DIFFICULTY_LEVELS=DIFFICULTY_LEVELS,
@@ -2595,6 +2784,7 @@ PAGES = [
     "Öğretmene Sor",
     "Soru Havuzu",
     "Ekip Raporu",
+    "Kayıtlar",
 ]
 
 # Hangi rol hangi sayfaları görür
@@ -2708,6 +2898,10 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
     "Soru Havuzu": (
         "Soru Havuzu",
         "Öğrencilerin gönderdiği sorular. Bir soruyu üstlenin, çözümünü yazın ya da fotoğrafını yükleyin.",
+    ),
+    "Kayıtlar": (
+        "Kayıtlar",
+        "Siteye kaydolan öğrenci, veli ve öğretmenler; son kayıtlar, arama ve CSV olarak indirme. Yalnızca yöneticiler görür.",
     ),
     "Ekip Raporu": (
         "Çözüm Ekibi Raporu",
@@ -2829,6 +3023,9 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
     ("Çözüm Ekibi", [
         ("Koç Paneli", "Koç Paneli", ":material/school:"),
         ("Soru Havuzu", "Soru Havuzu", ":material/inbox:"),
+    ]),
+    ("Yönetim", [
+        ("Kayıtlar", "Kayıtlar", ":material/group:"),
         ("Ekip Raporu", "Ekip Raporu", ":material/payments:"),
     ]),
     ("Hesap", [
@@ -5037,6 +5234,42 @@ def render_badge_grid(earned: Dict[str, str]) -> None:
     st.markdown(f'<div class="kp-badge-grid">{"".join(cells)}</div>', unsafe_allow_html=True)
 
 
+def render_teacher_badges(teacher_id: int, compact: bool = False) -> None:
+    """Öğretmen rozetleri: kazanılanlar renkli, kazanılmayanlar gri ve ilerlemesiyle."""
+    for code in db.award_teacher_badges(teacher_id):
+        st.toast(f"Yeni rozet: {gamify.TEACHER_BADGES[code][0]}", icon=":material/military_tech:")
+    status = db.teacher_badge_status(teacher_id)
+    earned = db.user_badges(teacher_id)
+    n_earned = sum(1 for c in gamify.TEACHER_BADGES if c in earned)
+    st.markdown(
+        f'<h2 class="kp-section-title" style="margin-top:1.2rem;">Rozetlerim '
+        f'<span style="font-size:1rem;color:#64748B;">({n_earned}/{len(gamify.TEACHER_BADGES)})</span></h2>'
+        + ("" if compact else '<p class="kp-section-sub">Rozetler miktarı değil, öğrencilerinize gerçekten yarayan işi ödüllendirir.</p>'),
+        unsafe_allow_html=True,
+    )
+    cells = []
+    for code, (name, how, color) in gamify.TEACHER_BADGES.items():
+        got = code in earned
+        sub = (f"{datetime.fromisoformat(earned[code]).strftime('%d.%m.%Y')}" if got
+               else f"{how} · {status.get(code, {}).get('progress', '')}")
+        cells.append(
+            f'<div class="kp-badge {"kp-badge-on" if got else "kp-badge-off"}">{badge_svg(color, got, code)}'
+            f'<div class="kp-badge-name">{html.escape(name)}</div><div class="kp-badge-sub">{html.escape(sub)}</div></div>'
+        )
+    st.markdown(f'<div class="kp-badge-grid">{"".join(cells)}</div>', unsafe_allow_html=True)
+
+
+def coach_badges_html(coach_id: int) -> str:
+    """Koçun kazandığı koçluk rozetleri (öğrenci ve veliye gösterilir); yoksa boş metin."""
+    earned = db.user_badges(int(coach_id))
+    chips = [
+        f'<span style="display:inline-flex;align-items:center;gap:0.35rem;margin:0.35rem 0.5rem 0 0;font-size:0.8rem;'
+        f'font-weight:700;color:#334155">{gamify.badge_icon(c, gamify.TEACHER_BADGES[c][2], 22)}{html.escape(gamify.TEACHER_BADGES[c][0])}</span>'
+        for c in gamify.COACH_BADGE_CODES if c in earned
+    ]
+    return "".join(chips)
+
+
 def clear_page_ephemeral_state(target_page: str) -> None:
     if target_page != "Öğrenci Portalı & Çözüm":
         st.session_state.pop("last_exam_report", None)
@@ -7140,6 +7373,13 @@ LANDING_CSS = """
 .lp-me-chip svg { width: 58%; height: 58%; } .lp-me-chip.off { opacity: 0.55; }
 .lp-me-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; border-top: 1px solid #F1F5F9; padding-top: 0.8rem; }
 .lp-me-stats b { display: block; font-size: 1.15rem; color: #0F172A; } .lp-me-stats small { color: #64748B; font-size: 0.72rem; }
+.lp-tbadges { margin-top: 1.8rem; border: 1px solid #E2E8F0; border-radius: 16px; padding: 1.1rem 1.3rem; background: #F8FAFC; }
+.lp-tb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; margin-bottom: 0.8rem; }
+.lp-tb-head b { font-size: 1.02rem; color: #0F172A; } .lp-tb-head span { color: #64748B; font-size: 0.86rem; }
+.lp-tb-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.7rem 1rem; }
+.lp-tb { display: flex; align-items: center; gap: 0.6rem; } .lp-tb svg { flex: 0 0 34px; display: block; }
+.lp-tb b { display: block; font-size: 0.88rem; color: #0F172A; } .lp-tb span { display: block; font-size: 0.76rem; color: #64748B; line-height: 1.35; }
+@media (max-width: 900px) { .lp-tb-grid { grid-template-columns: 1fr; } }
 .lp-badge-foot { text-align: center; color: #64748B; font-size: 0.86rem; margin-top: 1.1rem; }
 @media (max-width: 900px) { .lp-badges { grid-template-columns: 1fr; } }
 
@@ -8006,6 +8246,17 @@ def _lp_badge_grid() -> str:
     return f'<div class="lp lp-badges">{"".join(cards)}</div>'
 
 
+def _teacher_badge_strip() -> str:
+    """Tanıtım sayfası: öğretmen rozetleri (gerçek öğretmen bilgisi içermez)."""
+    items = "".join(
+        f'<div class="lp-tb">{gamify.badge_icon(code, color, 34)}<div><b>{html.escape(name)}</b><span>{html.escape(how)}</span></div></div>'
+        for code, (name, how, color) in gamify.TEACHER_BADGES.items()
+    )
+    return (f'<div class="lp lp-tbadges"><div class="lp-tb-head"><b>Öğretmenler de Rozet Kazanır</b>'
+            f'<span>Miktar için değil; öğrencinin çözdüğü sorular, düzenli takip ve öğrencinin ilerlemesi için.</span></div>'
+            f'<div class="lp-tb-grid">{items}</div></div>')
+
+
 def _lp_star_board() -> str:
     """Örnek 'Haftanın Yıldızları' panosu; uygulamadaki gerçek panoyla aynı çizimi kullanır, gerçek öğrenci içermez."""
     sample = [("Ayşe K.", 7, 84, 9, ["seri_3", "seri_7", "isabet_90"]), ("Sinan K.", 7, 61, 7, ["seri_3", "seri_7"]),
@@ -8274,7 +8525,7 @@ def render_landing() -> None:
         st.markdown(_lp_star_board(), unsafe_allow_html=True)
     st.markdown(
         '<div class="lp lp-badge-foot">Öğretmen isterse panoyu sınıfıyla paylaşır; öğrenciler yalnızca kendi sınıflarını, ad ve soyadın baş harfiyle görür. '
-        "Veliler, çocuklarının serisini ve rozetlerini haftalık özette takip eder.</div>",
+        "Veliler, çocuklarının serisini ve rozetlerini haftalık özette takip eder.</div>" + _teacher_badge_strip(),
         unsafe_allow_html=True,
     )
 
@@ -8555,6 +8806,7 @@ if is_solver(USER):
     ALLOWED_PAGES.append("Soru Havuzu")
 if is_team_admin(USER):
     ALLOWED_PAGES.append("Ekip Raporu")
+    ALLOWED_PAGES.append("Kayıtlar")
 if is_coach(USER):
     for _cp in ("Koç Paneli", "Animasyonlu Ders"):
         if _cp not in ALLOWED_PAGES:
@@ -9517,6 +9769,7 @@ if current_page == "Ana Sayfa":
             with hb2:
                 if st.button("İncele", key="home_bank", type="primary", width="stretch"):
                     navigate_to("Soru Bankam")
+        render_teacher_badges(USER["id"], compact=True)
         if not classes:
             with st.container(border=True, key="card_first_class"):
                 st.markdown(
@@ -10441,6 +10694,9 @@ elif current_page == "Veli Takip Paneli":
         if child_coach:
             st.caption(f"Koç öğretmen: {child_coach['coach_name']}"
                        + (f" · {child_coach['coach_bio']}" if child_coach.get("coach_bio") else ""))
+            _cb = coach_badges_html(int(child_coach["coach_id"]))
+            if _cb:
+                st.markdown(f"<div>{_cb}</div>", unsafe_allow_html=True)
         if not child_notes:
             st.info("Koç öğretmenin ilk haftalık notu bu hafta içinde burada olacak.")
         for n in child_notes:
@@ -10906,7 +11162,7 @@ elif current_page == "Sınıflarım":
                             if st.button(f"{db.LEVEL_LABELS[lv]} grubuna gönder", key=f"lvl_send_{sel_id}_{lv}", width="stretch"):
                                 n_sent = db.send_item_to_students(USER["id"], [m_["id"] for m_ in members_g],
                                                                   my_items[pick_i][0], my_items[pick_i][1],
-                                                                  f"{g_out} · {db.LEVEL_LABELS[lv]} seviye")
+                                                                  f"{g_out} · {db.LEVEL_LABELS[lv]} seviye", group_level=lv)
                                 st.success(f"{n_sent} öğrenciye gönderildi.")
                         elif members_g:
                             st.caption("Göndermek için Animasyonlu Ders sayfasında ders hazırlayıp onaylayın ya da video ekleyin.")
@@ -12122,6 +12378,7 @@ elif current_page == "Seviyem":
                     <div style="font-weight:800;color:#1E2952;font-size:1.15rem;margin-top:0.2rem;">{html.escape(my_coach['coach_name'])}</div>
                     <div style="font-size:0.85rem;color:#64748B;margin-top:0.2rem;">{html.escape(' · '.join(db.coach_profile(int(my_coach['coach_id']))['branch_list']) or '')}</div>
                     <div style="font-size:0.88rem;color:#334155;margin-top:0.5rem;">{html.escape(my_coach.get('coach_bio') or '')}</div>
+                    <div>{coach_badges_html(int(my_coach['coach_id']))}</div>
                     <div style="font-size:0.78rem;color:#94A3B8;margin-top:0.5rem;">Koçluk {datetime.fromisoformat(my_coach['ends_at']).strftime('%d.%m.%Y')} tarihine kadar sürer.</div>
                 </div>
                 """,
@@ -12152,6 +12409,8 @@ elif current_page == "Seviyem":
 # ==============================================================================
 elif current_page == "Koç Paneli":
     cid = USER["id"]
+    for _nb in db.award_teacher_badges(cid):
+        st.toast(f"Yeni rozet: {gamify.TEACHER_BADGES[_nb][0]}", icon=":material/military_tech:")
     prof = db.coach_profile(cid)
     students = db.coach_students(cid) if prof else []
     this_week = db.week_key()
@@ -12244,6 +12503,61 @@ elif current_page == "Koç Paneli":
                         st.markdown(f"**{html.escape(week_label(n['week']))}**")
                         st.write(n["note"])
 
+# ==============================================================================
+# KAYITLAR (YÖNETİCİ): kayıtlı kullanıcılar
+# ==============================================================================
+elif current_page == "Kayıtlar":
+    if not is_team_admin(USER):
+        st.error("Bu sayfayı yalnızca yöneticiler görebilir.")
+        st.stop()
+    sig = db.user_signup_stats()
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Toplam kayıt", sig["total"])
+    m2.metric("Öğrenci", sig["by_role"]["ogrenci"])
+    m3.metric("Veli", sig["by_role"]["veli"])
+    m4.metric("Öğretmen", sig["by_role"]["ogretmen"])
+    m5.metric("Son 7 gün", sig["last7"], f"son 30 gün: {sig['last30']}", delta_color="off")
+    import pandas as pd
+
+    df_sig = pd.DataFrame({"Gün": [datetime.fromisoformat(d).strftime("%d.%m") for d in sig["daily"]],
+                           "Yeni kayıt": list(sig["daily"].values())})
+    df_sig["Gün"] = pd.Categorical(df_sig["Gün"], categories=list(df_sig["Gün"]), ordered=True)
+    st.bar_chart(df_sig, x="Gün", y="Yeni kayıt", color="#1D4ED8", height=200)
+
+    f1, f2, f3 = st.columns([2, 1, 1])
+    u_query = f1.text_input("Ad ya da e-posta ara", key="usr_q", placeholder="Örn: ayşe ya da @gmail.com")
+    u_role = f2.selectbox("Rol", ["", *db.ROLES], format_func=lambda r: db.ROLE_LABELS.get(r, "Tümü"), key="usr_role")
+    u_period = f3.selectbox("Kayıt tarihi", [0, 7, 30, 90], format_func=lambda d: "Tümü" if not d else f"Son {d} gün", key="usr_period")
+    since = (datetime.now() - timedelta(days=u_period)).isoformat(timespec="seconds") if u_period else None
+    users = db.list_users(u_role or None, u_query, since)
+    gen_suffix = db.GENERATED_EMAIL_DOMAIN
+
+    def _detail(u: Dict[str, Any]) -> str:
+        if u["role"] == "ogretmen":
+            return f"{u['class_count']} sınıf"
+        if u["role"] == "veli":
+            return f"Çocuğu: {u['child_name']}" if u.get("child_name") else "Çocuk bağlanmadı"
+        return f"{u['joined_classes']} sınıfa üye" if u["joined_classes"] else "Bireysel"
+
+    rows_u = [{
+        "Ad soyad": u["name"],
+        "E-posta": "(öğretmenin açtığı hesap)" if str(u["email"]).endswith(gen_suffix) else u["email"],
+        "Rol": db.ROLE_LABELS.get(u["role"], u["role"]),
+        "Sınıf": u.get("grade") or "",
+        "Ayrıntı": _detail(u),
+        "Kayıt": datetime.fromisoformat(u["created_at"]).strftime("%d.%m.%Y %H:%M"),
+        "Son çalışma": datetime.fromisoformat(u["last_active"]).strftime("%d.%m.%Y") if u.get("last_active") else "—",
+    } for u in users]
+    st.caption(f"{len(rows_u)} kayıt listeleniyor (en yeni önce)." + (" İlk 2.000 kayıt gösterilir." if len(rows_u) >= 2000 else ""))
+    st.dataframe(rows_u, width="stretch", hide_index=True)
+    if rows_u:
+        csv_buf = io.StringIO()
+        pd.DataFrame(rows_u).to_csv(csv_buf, index=False, sep=";")
+        st.download_button("CSV olarak indir", ("\ufeff" + csv_buf.getvalue()).encode("utf-8"),
+                           file_name=f"kayitlar_{date.today().isoformat()}.csv", mime="text/csv", icon=":material/download:")
+        st.caption("Bu liste kişisel veri içerir: yalnızca yöneticiler görür. İndirdiğiniz dosyayı KVKK'ya uygun saklayın, "
+                   "paylaşmayın ve işiniz bitince silin.")
+
 elif current_page == "Profilim & Rozetler":
     pf_l, pf_r = st.columns([1, 1], gap="large")
     with pf_l:
@@ -12330,7 +12644,9 @@ elif current_page == "Profilim & Rozetler":
     with st.expander("Sözleşmeler ve politikalar", icon=":material/gavel:"):
         pf_doc = st.selectbox("Metin", list(LEGAL_DOCS.keys()), format_func=lambda k: LEGAL_DOCS[k][0], key="pf_legal")
         render_legal_doc(pf_doc)
-    if ROLE != "ogretmen":
+    if ROLE == "ogretmen":
+        render_teacher_badges(USER["id"])
+    else:
         target_id = USER["id"] if ROLE != "veli" else LIVE_STUDENT_ID
         if target_id:
             earned_now = db.user_badges(int(target_id))
