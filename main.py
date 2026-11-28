@@ -1239,7 +1239,7 @@ def award_teacher_badges(teacher_id: int) -> List[str]:
 # Yönetici: kayıtlı kullanıcılar (şifre özeti hiçbir zaman dışarı verilmez)
 # ------------------------------------------------------------------------------
 def list_users(role: Optional[str] = None, query: str = "", since: Optional[str] = None, limit: int = 2000) -> List[Dict[str, Any]]:
-    where, params = ["1 = 1"], []
+    where, params = ["u.email NOT LIKE ?"], ["%" + DELETED_EMAIL_DOMAIN]
     if role in ROLES:
         where.append("u.role = ?")
         params.append(role)
@@ -1264,16 +1264,65 @@ def list_users(role: Optional[str] = None, query: str = "", since: Optional[str]
 def user_signup_stats(today: Optional[date] = None) -> Dict[str, Any]:
     today = today or date.today()
     by_role = {r: 0 for r in ROLES}
-    for r in _q("SELECT role, COUNT(*) AS n FROM users GROUP BY role"):
+    for r in _q("SELECT role, COUNT(*) AS n FROM users WHERE email NOT LIKE ? GROUP BY role", ("%" + DELETED_EMAIL_DOMAIN,)):
         by_role[r["role"]] = int(r["n"])
     since30 = (today - timedelta(days=29)).isoformat()
     daily = {(today - timedelta(days=k)).isoformat(): 0 for k in range(29, -1, -1)}
-    for r in _q("SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY SUBSTR(created_at, 1, 10)",
-                (since30,)):
+    for r in _q("SELECT SUBSTR(created_at, 1, 10) AS d, COUNT(*) AS n FROM users WHERE created_at >= ? AND email NOT LIKE ? "
+                "GROUP BY SUBSTR(created_at, 1, 10)", (since30, "%" + DELETED_EMAIL_DOMAIN)):
         if r["d"] in daily:
             daily[r["d"]] = int(r["n"])
     last7 = sum(v for d, v in daily.items() if d >= (today - timedelta(days=6)).isoformat())
     return {"total": sum(by_role.values()), "by_role": by_role, "last7": last7, "last30": sum(daily.values()), "daily": daily}
+
+
+# ------------------------------------------------------------------------------
+# Yönetici: hesap silme. Ödeme kaydı olan hesap tamamen silinmez, anonimleştirilir:
+# kişisel veriler silinir, ödeme kayıtları vergi mevzuatı gereği isimsiz olarak kalır.
+# ------------------------------------------------------------------------------
+DELETED_EMAIL_DOMAIN = "@silinmis.kursunkalem"
+
+
+def account_impact(user_id: int) -> Dict[str, Any]:
+    u = get_user(user_id)
+    if not u:
+        raise ValueError("Kullanıcı bulunamadı.")
+    one = lambda sql, *p: int((_q(sql, p, one=True) or {"n": 0})["n"])
+    classes = _q("SELECT c.id, c.name, (SELECT COUNT(*) FROM class_members m WHERE m.class_id = c.id) AS members "
+                 "FROM classes c WHERE c.teacher_id = ?", (user_id,))
+    return {
+        "user": u,
+        "payments": one("SELECT COUNT(*) AS n FROM payments WHERE user_id = ?", user_id),
+        "classes": classes,
+        "class_students": sum(int(c["members"]) for c in classes),
+        "linked_parents": one("SELECT COUNT(*) AS n FROM users WHERE parent_of = ?", user_id),
+        "coach_students": one("SELECT COUNT(*) AS n FROM coach_assignments WHERE coach_id = ? AND active = 1 AND ends_at >= ?", user_id, _now()),
+        "lessons": one("SELECT COUNT(*) AS n FROM lessons WHERE owner_id = ?", user_id),
+    }
+
+
+def delete_account(user_id: int, by_admin_id: int) -> str:
+    """Hesabı siler. Ödeme kaydı varsa anonimleştirir. 'silindi' ya da 'anonimlestirildi' döner."""
+    if int(user_id) == int(by_admin_id):
+        raise ValueError("Kendi hesabınızı buradan silemezsiniz.")
+    imp = account_impact(user_id)
+    _x("UPDATE users SET parent_of = NULL WHERE parent_of = ?", (user_id,))          # bağlı velilerin bağı kopar
+    _x("UPDATE coach_assignments SET active = 0 WHERE coach_id = ?", (user_id,))      # koçsa öğrencileri yeniden atanabilir
+    _x("UPDATE help_requests SET claimed_by = NULL, status = 'bekliyor' WHERE claimed_by = ? AND status = 'alindi'", (user_id,))
+    if imp["payments"] == 0:
+        _x("DELETE FROM users WHERE id = ?", (user_id,))  # bağlı kayıtlar ON DELETE CASCADE ile silinir
+        return "silindi"
+    for table, col in (("user_state", "user_id"), ("activity_days", "user_id"), ("exam_results", "user_id"), ("badges", "user_id"),
+                       ("class_members", "user_id"), ("submissions", "user_id"), ("password_resets", "user_id"),
+                       ("help_requests", "student_id"), ("user_prefs", "user_id"), ("teacher_profiles", "user_id"),
+                       ("report_log", "user_id"), ("lessons", "owner_id"), ("lesson_videos", "owner_id"), ("topic_levels", "user_id"),
+                       ("level_history", "user_id"), ("student_items", "student_id"), ("student_items", "from_id"),
+                       ("coach_profiles", "user_id"), ("coach_assignments", "student_id"), ("coach_notes", "student_id"),
+                       ("coach_notes", "coach_id"), ("classes", "teacher_id"), ("bank_questions", "teacher_id")):
+        _x(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
+    _x("UPDATE users SET name = ?, email = ?, pw_hash = ?, grade = NULL, link_code = NULL, parent_of = NULL WHERE id = ?",
+       ("Silinmiş kullanıcı", f"silindi-{user_id}{DELETED_EMAIL_DOMAIN}", "silindi$" + secrets.token_hex(16), user_id))
+    return "anonimlestirildi"
 
 
 def short_student_name(full_name: str) -> str:
@@ -2014,6 +2063,9 @@ db = SimpleNamespace(
     class_overview=class_overview,
     class_stars=class_stars,
     list_users=list_users,
+    account_impact=account_impact,
+    delete_account=delete_account,
+    DELETED_EMAIL_DOMAIN=DELETED_EMAIL_DOMAIN,
     user_signup_stats=user_signup_stats,
     teacher_badge_status=teacher_badge_status,
     award_teacher_badges=award_teacher_badges,
@@ -12557,6 +12609,48 @@ elif current_page == "Kayıtlar":
                            file_name=f"kayitlar_{date.today().isoformat()}.csv", mime="text/csv", icon=":material/download:")
         st.caption("Bu liste kişisel veri içerir: yalnızca yöneticiler görür. İndirdiğiniz dosyayı KVKK'ya uygun saklayın, "
                    "paylaşmayın ve işiniz bitince silin.")
+
+    st.markdown("#### Kaydı Sil")
+    with st.container(border=True):
+        st.caption("Silme geri alınamaz. Ödeme kaydı olan hesap tamamen silinmez: kişisel verileri silinir, ödeme kayıtları "
+                   "vergi mevzuatı gereği isimsiz olarak saklanır. KVKK silme başvurularında da bu bölümü kullanın.")
+        del_email = st.text_input("Silinecek hesabın e-postası", key="del_email").strip().lower()
+        if del_email:
+            del_user = db.get_user_by_email(del_email)
+            if not del_user:
+                st.warning("Bu e-postayla kayıtlı bir hesap yok.")
+            elif int(del_user["id"]) == int(USER["id"]):
+                st.warning("Kendi hesabınızı buradan silemezsiniz.")
+            else:
+                imp = db.account_impact(int(del_user["id"]))
+                lines = [f"**{del_user['name']}** · {db.ROLE_LABELS.get(del_user['role'], del_user['role'])}"
+                         + (f" · {del_user['grade']}" if del_user.get("grade") else "")]
+                if imp["classes"]:
+                    lines.append(f"- {len(imp['classes'])} sınıfı ve bu sınıflardaki tüm ödevler silinecek; "
+                                 f"**{imp['class_students']} öğrencinin** bu ödevlerdeki sonuçları da gidecek "
+                                 f"({', '.join(c['name'] for c in imp['classes'][:5])}).")
+                if imp["coach_students"]:
+                    lines.append(f"- Koçluk yaptığı {imp['coach_students']} öğrencinin koçu boşa çıkacak; Ekip Raporu'ndan yeniden atayın.")
+                if imp["linked_parents"]:
+                    lines.append(f"- Bağlı {imp['linked_parents']} velinin bu öğrenciyle bağı kopacak (veli hesabı kalır).")
+                if imp["lessons"]:
+                    lines.append(f"- Hazırladığı {imp['lessons']} animasyonlu ders silinecek.")
+                lines.append(f"- {imp['payments']} ödeme kaydı var: hesap **anonimleştirilecek**, ödeme kayıtları isimsiz kalacak."
+                             if imp["payments"] else "- Ödeme kaydı yok: hesap ve tüm verileri **tamamen silinecek**.")
+                st.markdown("\n".join(lines))
+                if is_team_admin(del_user):
+                    st.warning("Bu hesap yönetici listesinde. Sildikten sonra e-postasını Secrets'taki listeden de çıkarın.")
+                ok_box = st.checkbox("Ne silineceğini okudum; bu işlem geri alınamaz.", key=f"del_ok_{del_user['id']}")
+                typed = st.text_input("Onaylamak için SİL yazın", key=f"del_typed_{del_user['id']}")
+                if st.button("Hesabı sil", type="primary", key=f"del_btn_{del_user['id']}",
+                             disabled=not (ok_box and typed.strip().upper() in ("SİL", "SIL"))):
+                    try:
+                        result = db.delete_account(int(del_user["id"]), int(USER["id"]))
+                        record_activity("Kayıtlar", f"Hesap {'silindi' if result == 'silindi' else 'anonimleştirildi'} (id {del_user['id']})")
+                        st.success("Hesap silindi." if result == "silindi"
+                                   else "Hesap anonimleştirildi: kişisel veriler silindi, ödeme kayıtları isimsiz kaldı.")
+                    except ValueError as exc:
+                        st.error(str(exc))
 
 elif current_page == "Profilim & Rozetler":
     pf_l, pf_r = st.columns([1, 1], gap="large")
