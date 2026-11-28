@@ -244,6 +244,12 @@ CREATE TABLE IF NOT EXISTS topic_levels (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, branch, outcome)
 );
+CREATE TABLE IF NOT EXISTS remember_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS level_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -306,7 +312,7 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
            "class_members", "assignments", "submissions", "payments", "report_log",
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
            "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
-           "topic_levels", "level_history", "student_items", "coach_profiles", "coach_assignments", "coach_notes"]
+           "topic_levels", "level_history", "remember_tokens", "student_items", "coach_profiles", "coach_assignments", "coach_notes"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -513,6 +519,8 @@ def _set_password(user_id: int, new_password: str) -> None:
     if len(new_password) < 8:
         raise ValueError("Şifre en az 8 karakter olmalı.")
     _x("UPDATE users SET pw_hash = ? WHERE id = ?", (hash_password(new_password), user_id))
+    # Şifre değişince "beni hatırla" anahtarları geçersiz olur (başka cihazlardaki oturumlar kapanır)
+    _x("DELETE FROM remember_tokens WHERE user_id = ?", (user_id,))
 
 
 def change_password(user_id: int, old_password: str, new_password: str) -> None:
@@ -617,6 +625,38 @@ def update_name(user_id: int, name: str) -> None:
     if len(clean) > 80:
         raise ValueError("Ad soyad en fazla 80 karakter olabilir.")
     _x("UPDATE users SET name = ? WHERE id = ?", (clean, user_id))
+
+
+REMEMBER_DAYS = 30
+
+
+def _token_hash(raw: str) -> str:
+    return hashlib.sha256(str(raw or "").encode("utf-8")).hexdigest()
+
+
+def create_remember_token(user_id: int, days: int = REMEMBER_DAYS) -> str:
+    """'Beni hatırla' anahtarı üretir. Tarayıcıya yalnızca rastgele anahtar gider; burada özeti saklanır."""
+    raw = secrets.token_urlsafe(32)
+    _x("DELETE FROM remember_tokens WHERE expires_at < ?", (_now(),))
+    _x("INSERT INTO remember_tokens (token_hash, user_id, created_at, expires_at) VALUES (?,?,?,?)",
+       (_token_hash(raw), user_id, _now(), (datetime.now() + timedelta(days=days)).isoformat(timespec="seconds")))
+    return raw
+
+
+def user_from_remember_token(raw: str) -> Optional[Dict[str, Any]]:
+    if not raw or len(raw) > 200:
+        return None
+    row = _q("SELECT user_id FROM remember_tokens WHERE token_hash = ? AND expires_at >= ?", (_token_hash(raw), _now()), one=True)
+    return get_user(int(row["user_id"])) if row else None
+
+
+def revoke_remember_token(raw: str) -> None:
+    if raw:
+        _x("DELETE FROM remember_tokens WHERE token_hash = ?", (_token_hash(raw),))
+
+
+def revoke_all_remember_tokens(user_id: int) -> None:
+    _x("DELETE FROM remember_tokens WHERE user_id = ?", (user_id,))
 
 
 def set_user_title(user_id: int, title: str) -> None:
@@ -1336,7 +1376,8 @@ def delete_account(user_id: int, by_admin_id: int) -> str:
                        ("report_log", "user_id"), ("lessons", "owner_id"), ("lesson_videos", "owner_id"), ("topic_levels", "user_id"),
                        ("level_history", "user_id"), ("student_items", "student_id"), ("student_items", "from_id"),
                        ("coach_profiles", "user_id"), ("coach_assignments", "student_id"), ("coach_notes", "student_id"),
-                       ("coach_notes", "coach_id"), ("classes", "teacher_id"), ("bank_questions", "teacher_id")):
+                       ("coach_notes", "coach_id"), ("classes", "teacher_id"), ("bank_questions", "teacher_id"),
+                       ("remember_tokens", "user_id")):
         _x(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
     _x("UPDATE users SET name = ?, email = ?, pw_hash = ?, grade = NULL, link_code = NULL, parent_of = NULL WHERE id = ?",
        ("Silinmiş kullanıcı", f"silindi-{user_id}{DELETED_EMAIL_DOMAIN}", "silindi$" + secrets.token_hex(16), user_id))
@@ -2192,6 +2233,11 @@ db = SimpleNamespace(
     update_grade=update_grade,
     update_name=update_name,
     set_user_title=set_user_title,
+    REMEMBER_DAYS=REMEMBER_DAYS,
+    create_remember_token=create_remember_token,
+    user_from_remember_token=user_from_remember_token,
+    revoke_remember_token=revoke_remember_token,
+    revoke_all_remember_tokens=revoke_all_remember_tokens,
     user_badges=user_badges,
     verify_password=verify_password,
     week_key=week_key,
@@ -7059,9 +7105,43 @@ except Exception as _db_exc:
     st.stop()
 
 
+REMEMBER_COOKIE = "kk_hatirla"
+
+
+def _cookie_script(value: str, max_age: int) -> None:
+    """Tarayıcıya çerez yazar/siler. Streamlit çerez yazamadığı için görünmez bir parçayla yapılır."""
+    import streamlit.components.v1 as components
+
+    safe = re.sub(r"[^A-Za-z0-9_\-]", "", value)
+    components.html(
+        "<script>try{const d=(window.parent&&window.parent.document)||document;"
+        f"d.cookie='{REMEMBER_COOKIE}={safe}; max-age={int(max_age)}; path=/; SameSite=Lax; Secure';"
+        "}catch(e){}</script>",
+        height=0,
+    )
+
+
+def _remember_cookie_value() -> str:
+    try:
+        return str(st.context.cookies.get(REMEMBER_COOKIE) or "")
+    except Exception:
+        return ""
+
+
+def apply_pending_cookie() -> None:
+    """Girişten sonraki ilk çizimde 'beni hatırla' çerezini yazar (rerun öncesi yazılamıyor)."""
+    pending = st.session_state.pop("_remember_set", None)
+    if pending:
+        _cookie_script(pending, db.REMEMBER_DAYS * 24 * 3600)
+
+
 def logout() -> None:
+    raw = _remember_cookie_value()
+    if raw:
+        db.revoke_remember_token(raw)  # anahtar sunucuda da geçersiz: çerez kalsa bile tekrar giriş yapılamaz
     for k in list(st.session_state.keys()):
         del st.session_state[k]
+    st.session_state["_remember_clear"] = True
     st.rerun()
 
 
@@ -7069,10 +7149,14 @@ def _login_form() -> None:
     with st.form("login_form", border=False):
         email = st.text_input("E-posta", key="login_email")
         password = st.text_input("Şifre", type="password", key="login_pw")
+        remember = st.checkbox(f"Beni hatırla ({db.REMEMBER_DAYS} gün)", key="login_remember",
+                               help="Bu cihazda tekrar şifre sormaz. Ortak kullanılan bilgisayarlarda işaretlemeyin.")
         if st.form_submit_button("Giriş yap", type="primary", width="stretch"):
             user = db.authenticate(email, password)
             if user:
                 st.session_state["user"] = user
+                if remember:
+                    st.session_state["_remember_set"] = db.create_remember_token(user["id"])
                 st.rerun()
             else:
                 st.error("E-posta ya da şifre hatalı.")
@@ -8885,8 +8969,17 @@ def render_landing() -> None:
 
 
 if not current_user():
+    if st.session_state.pop("_remember_clear", False):
+        _cookie_script("", 0)  # çıkış: bu cihazdaki "beni hatırla" çerezi silinir
+    else:
+        _auto_user = db.user_from_remember_token(_remember_cookie_value())
+        if _auto_user and not str(_auto_user["email"]).endswith(db.DELETED_EMAIL_DOMAIN):
+            st.session_state["user"] = _auto_user
+            st.rerun()
+if not current_user():
     render_landing()
     st.stop()
+apply_pending_cookie()
 
 # Kullanıcı bilgisini her açılışta tazele (veli bağlantısı, hedef vb. değişmiş olabilir)
 _fresh_user = db.get_user(current_user_id())
