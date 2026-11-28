@@ -6346,12 +6346,31 @@ LANDING_CSS = """
 .lp-trust b { display: block; color: #0F172A; font-size: 0.95rem; margin-bottom: 0.3rem; }
 .lp-trust span { color: #64748B; font-size: 0.88rem; line-height: 1.5; }
 
-.lp-cta { background: #0F172A; border-radius: 16px; padding: 2.4rem 2.2rem; color: #E2E8F0; }
-.lp-cta h2 { color: #FFFFFF !important; font-size: 1.7rem; font-weight: 800; margin: 0 0 0.4rem 0; }
-.lp-cta p { color: #94A3B8; margin: 0; }
-.lp-footer { border-top: 1px solid #EEF2F7; margin-top: 3.5rem; padding-top: 1.3rem; color: #94A3B8; font-size: 0.85rem;
-             display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; }
-.lp-footer a { color: #64748B !important; }
+/* Son çağrı bandı: metin ve düğmeler aynı koyu kutuda */
+.st-key-lp_cta_band { background: #0F172A; border-radius: 20px; padding: 2.6rem 2.8rem; margin-top: 4.5rem;
+    background-image: radial-gradient(circle at 100% 0%, rgba(29, 78, 216, 0.35), transparent 55%); }
+.lp-cta { color: #E2E8F0; }
+.lp-cta h2 { color: #FFFFFF !important; font-size: 1.9rem; font-weight: 800; margin: 0 0 0.45rem 0; padding: 0 !important; }
+.lp-cta p { color: #94A3B8; margin: 0; font-size: 1rem; }
+.st-key-lp_cta_band [data-testid="stLinkButton"] a { background: transparent !important; color: #FFFFFF !important;
+    border: 1px solid rgba(255, 255, 255, 0.35) !important; }
+.st-key-lp_cta_band [data-testid="stLinkButton"] a:hover { border-color: #FFFFFF !important; background: rgba(255, 255, 255, 0.06) !important; }
+.st-key-lp_cta_band button, .st-key-lp_cta_band [data-testid="stLinkButton"] a { min-height: 2.9rem !important; font-weight: 600 !important; }
+
+/* Altbilgi */
+.st-key-lp_footer { border-top: 1px solid #E2E8F0; margin-top: 4rem; padding-top: 2.6rem; }
+.lp-foot-logo { display: flex; align-items: center; gap: 0.55rem; margin-bottom: 0.7rem; }
+.lp-foot-logo img { width: 34px; height: 34px; border-radius: 8px; }
+.lp-foot-logo b { font-size: 1.02rem; color: #0F172A; }
+.lp-foot-brand p { color: #64748B; font-size: 0.88rem; line-height: 1.6; margin: 0; max-width: 300px; }
+.lp-foot-col h4 { font-size: 0.78rem !important; font-weight: 700 !important; letter-spacing: 0.06em;
+    color: #0F172A !important; margin: 0 0 0.8rem 0 !important; padding: 0 !important; }
+.lp-foot-col a { display: block; color: #64748B !important; text-decoration: none; font-size: 0.88rem; margin-bottom: 0.55rem; }
+.lp-foot-col a:hover { color: #1D4ED8 !important; }
+.lp-foot-bottom { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; border-top: 1px solid #EEF2F7;
+    margin-top: 1.6rem; padding: 1.2rem 0 0.4rem 0; color: #94A3B8; font-size: 0.8rem; }
+.lp-foot-legal { color: #94A3B8; font-size: 0.76rem; padding-bottom: 1.5rem; }
+@media (max-width: 900px) { .st-key-lp_cta_band { padding: 2rem 1.4rem; } .lp-cta h2 { font-size: 1.5rem; } }
 [data-testid="stExpander"] details { border-radius: 10px !important; border-color: #E2E8F0 !important; }
 
 @media (max-width: 900px) {
@@ -6477,11 +6496,12 @@ LANDING_CSS = """
 .st-key-lp_theme_toggle button:hover { background: #F1F5F9 !important; color: #0F172A !important; }
 
 /* Yasal bağlantılar: düz yazı görünümü */
-.st-key-lp_legal_links button { border: 0 !important; background: transparent !important; color: #64748B !important;
-    font-weight: 500 !important; min-height: 0 !important; padding: 0.2rem 0 !important; }
-.st-key-lp_legal_links button:hover { color: #0F172A !important; text-decoration: underline; background: transparent !important; }
-.st-key-lp_legal_links button p { font-size: 0.82rem !important; }
-.lp-legal-line { color: #94A3B8; font-size: 0.78rem; text-align: center; margin: 0.4rem 0 1.5rem 0; }
+.st-key-lp_legal_links { gap: 0.55rem !important; }
+.st-key-lp_legal_links button { border: 0 !important; background: transparent !important; color: #64748B !important; box-shadow: none !important;
+    font-weight: 400 !important; min-height: 0 !important; padding: 0 !important; justify-content: flex-start !important; }
+.st-key-lp_legal_links button:hover { color: #1D4ED8 !important; background: transparent !important; }
+.st-key-lp_legal_links button p { font-size: 0.88rem !important; text-align: left !important; margin: 0 !important; line-height: 1.4 !important; }
+.st-key-lp_legal_links [data-testid="stElementContainer"] { margin: 0 !important; }
 """
 
 UI_THEME_CSS_LANDING = """
@@ -7003,49 +7023,79 @@ def render_landing() -> None:
             with st.expander(q_text):
                 st.markdown(a_text)
 
-    # ---------- Son çağrı ----------
-    st.markdown('<div class="lp-section"></div>', unsafe_allow_html=True)
-    cta_l, cta_r = st.columns([2.2, 1], vertical_alignment="center")
-    with cta_l:
-        st.markdown(
-            '<div class="lp lp-cta"><h2>Bu Hafta İlk Ödevinizi Verin.</h2>'
-            '<p>Kayıt bir dakika sürer. Kart bilgisi gerekmez, istediğiniz zaman bırakabilirsiniz.</p></div>',
-            unsafe_allow_html=True,
-        )
-    with cta_r:
-        if st.button("Öğretmen olarak ücretsiz dene", key="lp_cta_teacher", type="primary", width="stretch"):
-            _start_teacher_trial()
-        if demo_link:
-            st.link_button("Kurumum için demo iste", demo_link, width="stretch")
+    # ---------- Son çağrı: tek koyu bant, düğmeler içinde ----------
+    with st.container(key="lp_cta_band"):
+        cta_l, cta_r = st.columns([2.1, 1], vertical_alignment="center", gap="large")
+        with cta_l:
+            st.markdown(
+                '<div class="lp lp-cta"><h2>Bu Hafta İlk Ödevinizi Verin.</h2>'
+                '<p>Kayıt bir dakika sürer. Kart bilgisi gerekmez, istediğiniz zaman bırakabilirsiniz.</p></div>',
+                unsafe_allow_html=True,
+            )
+        with cta_r:
+            if st.button("Öğretmen olarak ücretsiz dene", key="lp_cta_teacher", type="primary", width="stretch"):
+                _start_teacher_trial()
+            if demo_link:
+                st.link_button("Kurumum için demo iste", demo_link, width="stretch")
 
-    contact = " · ".join(
-        x for x in [
-            f'<a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>' if SUPPORT_EMAIL else "",
-            _support_phone_html(),
-        ] if x
-    )
-    st.markdown(
-        f'<div class="lp lp-footer"><span>© {datetime.now().year} Kurşun Kalem Dijital Okul · bir Kurşun Kalem Dijital Ofis kuruluşudur</span>'
-        f"<span>{contact}</span></div>",
-        unsafe_allow_html=True,
-    )
-    legal_links = [("kullanim", "Kullanım Şartları"), ("on_bilgi", "Ön Bilgilendirme"), ("mesafeli", "Mesafeli Sözleşme"),
-                   ("iade", "İptal ve İade"), ("cerez", "Çerez Politikası")]
-    with st.container(key="lp_legal_links"):
-        f_cols = st.columns(len(legal_links) + 1)
-        for f_col, (lk, ltitle) in zip(f_cols, legal_links):
-            with f_col:
-                if st.button(ltitle, key=f"lp_legal_{lk}", width="stretch"):
-                    st.session_state["lp_legal_open"] = lk
-        with f_cols[-1]:
-            kvkk_clicked = st.button("KVKK Aydınlatma Metni", key="landing_kvkk", width="stretch")
-    legal_parts = [kvkk_doldurulmus("unvan"), kvkk_doldurulmus("adres")]
-    if kvkk_doldurulmus("vergi_no"):
-        legal_parts.append(f'MERSİS/Vergi no: {kvkk_doldurulmus("vergi_no")}')
-    legal_parts = [x for x in legal_parts if x]
-    if legal_parts:
+    # ---------- Altbilgi ----------
+    with st.container(key="lp_footer"):
+        fc1, fc2, fc3, fc4 = st.columns([1.7, 1, 1.15, 1.25], gap="large")
+        with fc1:
+            st.markdown(
+                f"""
+                <div class="lp lp-foot-brand">
+                    <div class="lp-foot-logo"><img src="{LOGO_DATA_URI}" alt=""/><b>Kurşun Kalem Dijital Okul</b></div>
+                    <p>Yapay zekâ destekli soru, ödev ve veli raporu platformu. 5–12. sınıf, LGS ve YKS hazırlığı.</p>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with fc2:
+            st.markdown(
+                """
+                <div class="lp lp-foot-col"><h4>PLATFORM</h4>
+                    <a href="#nasil-calisir">Nasıl Çalışır?</a>
+                    <a href="#veliler">Veliler İçin</a>
+                    <a href="#ozellikler">Özellikler</a>
+                    <a href="#fiyatlar">Fiyatlar</a>
+                    <a href="#sss">Sık Sorulanlar</a>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with fc3:
+            st.markdown('<div class="lp lp-foot-col"><h4>YASAL</h4></div>', unsafe_allow_html=True)
+            legal_links = [("kullanim", "Kullanım Şartları"), ("on_bilgi", "Ön Bilgilendirme"),
+                           ("mesafeli", "Mesafeli Sözleşme"), ("iade", "İptal ve İade"), ("cerez", "Çerez Politikası")]
+            with st.container(key="lp_legal_links"):
+                for lk, ltitle in legal_links:
+                    if st.button(ltitle, key=f"lp_legal_{lk}"):
+                        st.session_state["lp_legal_open"] = lk
+                kvkk_clicked = st.button("KVKK Aydınlatma Metni", key="landing_kvkk")
+        with fc4:
+            contact_rows = []
+            if SUPPORT_EMAIL:
+                contact_rows.append(f'<a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>')
+            if _support_phone_html():
+                contact_rows.append(_support_phone_html())
+            if demo_link:
+                contact_rows.append(f'<a href="{html.escape(demo_link)}">Kurumunuz için demo isteyin →</a>')
+            st.markdown(
+                f'<div class="lp lp-foot-col"><h4>İLETİŞİM</h4>{"".join(contact_rows)}</div>',
+                unsafe_allow_html=True,
+            )
+
+        legal_parts = [kvkk_doldurulmus("unvan"), kvkk_doldurulmus("adres")]
+        if kvkk_doldurulmus("vergi_no"):
+            legal_parts.append(f'MERSİS/Vergi no: {kvkk_doldurulmus("vergi_no")}')
+        legal_parts = [x for x in legal_parts if x]
+        legal_line = (
+            f'<div class="lp-foot-legal">{" · ".join(html.escape(x) for x in legal_parts)}</div>' if legal_parts else ""
+        )
         st.markdown(
-            f'<div class="lp lp-legal-line">{" · ".join(html.escape(x) for x in legal_parts)}</div>',
+            f'<div class="lp lp-foot-bottom"><span>© {datetime.now().year} Kurşun Kalem Dijital Okul</span>'
+            f"<span>Bir Kurşun Kalem Dijital Ofis kuruluşudur.</span></div>{legal_line}",
             unsafe_allow_html=True,
         )
 
