@@ -5272,9 +5272,11 @@ def render_iyzico_simulator(
         buyer_tc = st.text_input("T.C. kimlik no", max_chars=11, key=f"iyz_tc_{display_label}",
                                  help="iyzico fatura için ister. Bilgi sadece ödeme isteğine eklenir, saklanmaz.")
 
+    sub_ok = legal_consent_box({"name": f"{display_label} ({billing_cycle})", "price": int(total_amount)}, f"sub_{display_label}")
     btn_c1, btn_c2, btn_c3 = st.columns([1.8, 1.8, 1.1])
     with btn_c1:
-        if st.button("iyzico Ödeme Formu Başlat (API)", key=f"iyz_live_btn_{display_label}", type="primary", width="stretch"):
+        if st.button("iyzico Ödeme Formu Başlat (API)", key=f"iyz_live_btn_{display_label}", type="primary", width="stretch",
+                     disabled=not sub_ok):
             if total_amount <= 0:
                 st.warning("Ödeme başlatmak için önce çantanıza en az bir paket ekleyin.")
             else:
@@ -5295,7 +5297,8 @@ def render_iyzico_simulator(
                 load_slot.empty()
                 if res_dict.get("status") == "success" and res_dict.get("token"):
                     # Kota burada AÇILMAZ; ödeme iyzico'dan doğrulanınca açılır.
-                    db.create_payment(res_dict["token"], current_user_id(), int(total_amount), billing_cycle, bag_summary)
+                    db.create_payment(res_dict["token"], current_user_id(), int(total_amount), billing_cycle,
+                                      {**bag_summary, "consent": consent_record()})
                     record_activity("iyzico", f"{display_label} ({total_amount:,} ₺) ödeme formu açıldı".replace(",", "."))
                     st.session_state["iyzico_last_response"] = res_dict
                     st.success("Ödeme formu hazır. Ödemeyi tamamladıktan sonra aşağıdan doğrulayın.")
@@ -5790,6 +5793,248 @@ def render_kvkk_text() -> None:
     st.caption(f"Son güncelleme: {KVKK_GUNCELLEME}")
     st.markdown(KVKK_AYDINLATMA_MD.format(**KVKK_BILGI))
 
+# ==============================================================================
+# YASAL METİNLER (GEÇİCİ TASLAK — yayından önce bir avukata okutun)
+# ==============================================================================
+LEGAL_GUNCELLEME = "28.11.2026"
+LEGAL_SURUM = "2026-11-28"
+
+LEGAL_ON_BILGILENDIRME_MD = """
+**ÖN BİLGİLENDİRME FORMU**
+
+Bu form, 6502 sayılı Tüketicinin Korunması Hakkında Kanun ve Mesafeli Sözleşmeler Yönetmeliği uyarınca,
+sözleşme kurulmadan önce sizi bilgilendirmek için hazırlanmıştır.
+
+#### 1. Hizmet sağlayıcı
+| | |
+| --- | --- |
+| Unvan | {unvan} |
+| Adres | {adres} |
+| MERSİS / Vergi no | {vergi_no} |
+| E-posta | {eposta} |
+| Telefon | {telefon} |
+| KEP | {kep} |
+
+#### 2. Hizmetin temel nitelikleri
+Kurşun Kalem Dijital Ofis, internet üzerinden sunulan bir eğitim hizmetidir:
+- **Abonelik paketleri:** Seçilen paketin kapsamındaki aylık soru üretim kotası, Dijimentor planları ve ilgili modüllere erişim.
+- **Öğretmene Sor soru paketleri:** Öğrencinin gönderdiği her soru fotoğrafının, çözüm ekibimizdeki bir öğretmen tarafından
+  yazılı ve/veya fotoğraflı çözümle cevaplanması. Bir soru = bir kredi.
+- Yapay zekâ ile üretilen içerikler hata içerebilir; öğretmen cevapları insan tarafından hazırlanır.
+
+#### 3. Fiyat ve ödeme
+- Tüm fiyatlar Türk lirasıdır ve **KDV dahildir**. Ek kargo, kurulum ya da teslim masrafı yoktur.
+- Ödeme, iyzico Ödeme Hizmetleri A.Ş. altyapısıyla kredi/banka kartı ile alınır. Kart bilgileriniz tarafımızca görülmez ve saklanmaz.
+- Taksit seçenekleri ve varsa vade farkı, ödeme sayfasında bankanız tarafından gösterilir.
+
+#### 4. İfa (teslim)
+Ödemeniz doğrulandığında satın aldığınız paket ya da soru kredileri **hesabınıza anında tanımlanır.**
+Öğretmene Sor sorularının cevaplanma süresi ekibin yoğunluğuna göre değişir; cevaplanamayan sorunun kredisi otomatik iade edilir.
+
+#### 5. Cayma hakkı
+- Sözleşmenin kurulduğu tarihten itibaren **14 gün** içinde hiçbir gerekçe göstermeden ve cezai şart ödemeden cayabilirsiniz.
+- Mesafeli Sözleşmeler Yönetmeliği m.15 uyarınca, **onayınızla ifasına başlanan hizmetlerde** ve **elektronik ortamda anında
+  ifa edilen hizmetlerde** cayma hakkı kullanılamaz. Ödeme sırasında hizmetin hemen başlamasını onayladığınızda,
+  **kullanılan kısım için** cayma hakkınız sona erer.
+- Buna rağmen, tüketici lehine olarak: 14 gün içinde başvurmanız halinde **kullanılmamış soru kredilerinin** bedeli
+  (paket fiyatı ÷ kredi sayısı × kullanılmayan kredi) ve **hiç kullanılmamış abonelik paketlerinin** bedeli iade edilir.
+- Cayma bildirimini {eposta} adresine, ad soyad, hesap e-postası ve ödeme tarihini yazarak iletebilirsiniz.
+- İade, bildiriminizin bize ulaşmasından itibaren **14 gün** içinde, ödemede kullandığınız karta yapılır.
+
+#### 6. Şikâyet ve uyuşmazlıklar
+- Şikâyetlerinizi {eposta} adresine iletebilirsiniz.
+- Ticaret Bakanlığınca her yıl ilan edilen parasal sınırlar içinde **Tüketici Hakem Heyetine**, bu sınırların üzerindeki
+  uyuşmazlıklarda **Tüketici Mahkemesine** başvurabilirsiniz.
+- Tüketici mahkemesinde dava açmadan önce **arabulucuya başvurulması zorunludur** (dava şartı arabuluculuk).
+  Tüketici hakem heyetinin görevine giren uyuşmazlıklarda bu şart aranmaz.
+
+#### 7. Diğer
+- 18 yaşından küçük kullanıcılar adına satın alma işlemi veli veya vasi tarafından ya da onların onayıyla yapılır.
+- Sözleşme metni, onay tarihi ve sipariş bilgileri hesabınızla ilişkili olarak saklanır; {eposta} adresinden bir örneğini isteyebilirsiniz.
+"""
+
+LEGAL_MESAFELI_SATIS_MD = """
+**MESAFELİ HİZMET SÖZLEŞMESİ**
+
+#### Madde 1 – Taraflar
+**Sağlayıcı:** {unvan}, {adres}, MERSİS/Vergi no: {vergi_no}, E-posta: {eposta}, Telefon: {telefon}
+
+**Tüketici (Alıcı):** Ödeme sayfasında adı soyadı ve e-postası yazılı kişi. Hizmetten yararlanan öğrenci 18 yaşından küçükse
+alıcı, onun velisi veya vasisidir ya da onların onayıyla hareket eder.
+
+#### Madde 2 – Konu
+Bu sözleşme, alıcının internet sitesi üzerinden elektronik ortamda satın aldığı abonelik paketi ya da Öğretmene Sor soru
+paketinin sunulmasına ilişkin tarafların hak ve yükümlülüklerini, 6502 sayılı Kanun ve Mesafeli Sözleşmeler Yönetmeliği
+hükümlerine göre düzenler.
+
+#### Madde 3 – Hizmet, bedel ve ödeme
+Hizmetin adı, kapsamı, KDV dahil toplam bedeli ve ödeme şekli, ödeme öncesinde gösterilen **sipariş özetinde** yazılıdır ve
+bu sözleşmenin ayrılmaz parçasıdır. Ödeme iyzico altyapısıyla alınır.
+
+#### Madde 4 – İfa
+Ödeme doğrulandığında hizmet alıcının hesabına anında tanımlanır. Öğretmene Sor kredileri süresizdir; her gönderilen soru bir
+kredi düşer. Çözüm ekibi tarafından cevaplanamayan (okunmayan, eksik, eğitim dışı) sorularda kredi iade edilir.
+
+#### Madde 5 – Tarafların yükümlülükleri
+- Sağlayıcı, hizmeti özenle ve tanıtıldığı biçimde sunmayı; teknik aksaklıkları makul sürede gidermeyi üstlenir.
+- Alıcı, hesap bilgilerini doğru vermeyi, şifresini korumayı ve hizmeti Kullanım Şartlarına uygun kullanmayı kabul eder.
+- Yapay zekâ ile üretilen içerikler hata içerebilir; sağlayıcı bu içeriklerin sınav başarısını garanti etmez.
+
+#### Madde 6 – Cayma hakkı
+Ön Bilgilendirme Formunun 5. maddesi bu sözleşmenin parçasıdır. Alıcı, ödeme sırasında hizmetin hemen ifasına başlanmasını
+onayladığını ve onayla ifasına başlanan kısım için cayma hakkının sona ereceğini bildiğini kabul eder.
+
+#### Madde 7 – Kişisel veriler
+Kişisel veriler, sitedeki KVKK Aydınlatma Metnine uygun olarak işlenir.
+
+#### Madde 8 – Uyuşmazlıklar
+Uyuşmazlıklarda Ticaret Bakanlığınca ilan edilen parasal sınırlar içinde alıcının veya sağlayıcının yerleşim yerindeki
+Tüketici Hakem Heyeti, sınırların üzerinde Tüketici Mahkemesi yetkilidir. Tüketici mahkemesinde dava açmadan önce arabulucuya
+başvuru zorunludur.
+
+#### Madde 9 – Yürürlük
+Alıcı, ödeme öncesinde bu sözleşmeyi ve Ön Bilgilendirme Formunu okuduğunu ve elektronik ortamda onayladığını kabul eder.
+Sözleşme, onay anında kurulur.
+"""
+
+LEGAL_IADE_MD = """
+**İPTAL, CAYMA VE İADE KOŞULLARI**
+
+- **14 gün cayma:** Satın alma tarihinden itibaren 14 gün içinde {eposta} adresine yazarak cayma hakkınızı kullanabilirsiniz.
+- **Öğretmene Sor kredileri:** 14 gün içinde başvurursanız **kullanılmamış kredilerin** bedeli orantılı olarak iade edilir.
+  Kullanılmış (gönderilmiş) sorular, hizmet onayınızla ifa edildiği için iade edilmez.
+- **Cevaplanamayan soru:** Çözüm ekibi sorunuzu cevaplayamazsa (fotoğraf okunmuyor, soru eksik vb.) krediniz **otomatik olarak**
+  hesabınıza iade edilir; ayrıca başvurmanız gerekmez.
+- **Abonelik paketleri:** 14 gün içinde ve paketin kotası hiç kullanılmadıysa bedelin tamamı iade edilir.
+- **İade süresi:** Cayma bildiriminiz bize ulaştıktan sonra en geç 14 gün içinde, ödemede kullandığınız karta iade yapılır.
+  Paranın kartınıza yansıma süresi bankanıza bağlıdır.
+- **Hatalı ya da eksik hizmet:** Ödediğiniz halde paketiniz ya da krediniz tanımlanmadıysa {eposta} adresine yazın; ödeme kaydını
+  inceleyip en geç 3 iş günü içinde dönüş yaparız.
+"""
+
+LEGAL_KULLANIM_MD = """
+**KULLANIM ŞARTLARI**
+
+#### 1. Hizmet
+Kurşun Kalem Dijital Ofis ("Platform"), {unvan} tarafından sunulan; öğretmen, öğrenci ve velilere yönelik bir eğitim platformudur.
+Platformu kullanarak bu şartları kabul etmiş olursunuz.
+
+#### 2. Hesaplar
+- Kayıt sırasında doğru bilgi vermeli ve şifrenizi kimseyle paylaşmamalısınız. Hesabınızda yapılan işlemlerden siz sorumlusunuz.
+- 18 yaşından küçük öğrenciler platformu veli veya vasilerinin bilgisi ve onayıyla kullanır. Okul ya da kurum tarafından açılan
+  hesaplarda bilgilendirme ve onay yükümlülüğü hesabı açan kuruma aittir.
+- Öğretmen hesabı ile yalnızca kendi sınıflarınızın verilerine erişebilirsiniz.
+
+#### 3. Yapay zekâ ile üretilen içerik
+Sorular, çözümler ve planlar yapay zekâ ile üretilebilir ve **hata içerebilir.** Öğretmen hesaplarında sorular yayımlanmadan
+önce öğretmen onayından geçer. Platform, sınav sonucu ya da başarı garantisi vermez.
+
+#### 4. Öğretmene Sor
+- Yalnızca eğitimle ilgili soruların fotoğrafını gönderin. Fotoğrafta **adınızı, yüzünüzü ya da başka kişisel bilgiyi** göstermeyin.
+- Sınav sırasında kopya amacıyla kullanım, hakaret, uygunsuz içerik ve sistemi kötüye kullanma yasaktır; bu durumda hesap
+  kapatılabilir ve kullanılmış krediler iade edilmez.
+- Cevaplar çözüm ekibimizdeki öğretmenlerce hazırlanır; açıklama amaçlıdır.
+
+#### 5. Fikri mülkiyet
+- Platformun tasarımı, yazılımı ve markası {unvan}'a aittir.
+- Yüklediğiniz içeriklerin (soru, fotoğraf, not) hakları sizde kalır; hizmetin sunulması için bunları işlememize ve saklamamıza
+  izin vermiş olursunuz.
+- Öğretmenlerin kendi oluşturup onayladığı sorular öğretmene aittir.
+- Başkasına ait telifli içerikleri (yayınevi kitapları vb.) yalnızca kişisel eğitim amacıyla ve ilgili mevzuata uygun biçimde yükleyin.
+
+#### 6. Hizmetin sürekliliği
+Platformu kesintisiz sunmaya çalışırız; ancak bakım, altyapı sağlayıcılarından kaynaklanan arızalar veya mücbir sebeplerle
+kısa kesintiler olabilir. Kalıcı verilerinizi korumak için makul önlemleri alırız.
+
+#### 7. Sorumluluğun sınırı
+Yürürlükteki tüketici mevzuatından doğan haklarınız saklı kalmak kaydıyla, platformun dolaylı zararlardan sorumluluğu,
+ilgili hizmet için ödediğiniz bedelle sınırlıdır.
+
+#### 8. Hesabın kapatılması
+Hesabınızı istediğiniz zaman {eposta} adresine yazarak kapattırabilirsiniz. Bu şartlara aykırı kullanımda hesabınızı askıya
+alabilir ya da kapatabiliriz.
+
+#### 9. Değişiklikler ve uygulanacak hukuk
+Bu şartları güncelleyebiliriz; önemli değişiklikleri sitede duyururuz. Türk hukuku uygulanır. Tüketici uyuşmazlıklarında
+Tüketici Hakem Heyetleri ve Tüketici Mahkemeleri yetkilidir.
+"""
+
+LEGAL_CEREZ_MD = """
+**ÇEREZ POLİTİKASI**
+
+#### Hangi çerezleri kullanıyoruz?
+Platform **reklam veya takip amaçlı çerez kullanmaz** ve ziyaretinizi üçüncü taraf analiz araçlarıyla izlemez.
+
+| Tür | Amaç | Süre |
+| --- | --- | --- |
+| Zorunlu oturum çerezleri / bağlantı bilgileri | Sayfanın çalışması, giriş yaptığınız oturumun sürdürülmesi ve güvenlik | Oturum boyunca |
+| Barındırma altyapısının teknik çerezleri | Uygulamanın barındırıldığı altyapının (Streamlit Community Cloud) çalışması | Altyapı sağlayıcısının belirlediği süre |
+
+Zorunlu çerezler hizmetin sunulması için gerekli olduğundan açık rızanıza bağlı değildir.
+
+#### Üçüncü taraf içerikler
+- **Yazı tipleri:** Sayfa yazı tipleri Google Fonts'tan yüklenir; bu sırada IP adresiniz Google'a iletilir.
+- **Ödeme:** Ödeme formu iyzico tarafından sunulur ve iyzico kendi çerezlerini kullanabilir.
+- **Videolar:** Öğretmenin ödeve eklediği YouTube veya Vimeo videoları ilgili platformun çerezlerini kullanabilir.
+
+#### Çerezleri nasıl yönetirsiniz?
+Tarayıcınızın ayarlarından çerezleri silebilir veya engelleyebilirsiniz; ancak zorunlu çerezleri engellerseniz giriş yapmak
+gibi bazı özellikler çalışmayabilir.
+
+Sorularınız için: {eposta}
+"""
+
+LEGAL_DOCS: Dict[str, Tuple[str, str]] = {
+    "kullanim": ("Kullanım Şartları", LEGAL_KULLANIM_MD),
+    "on_bilgi": ("Ön Bilgilendirme Formu", LEGAL_ON_BILGILENDIRME_MD),
+    "mesafeli": ("Mesafeli Hizmet Sözleşmesi", LEGAL_MESAFELI_SATIS_MD),
+    "iade": ("İptal ve İade Koşulları", LEGAL_IADE_MD),
+    "cerez": ("Çerez Politikası", LEGAL_CEREZ_MD),
+}
+
+
+def render_legal_doc(key: str, order: Optional[Dict[str, Any]] = None) -> None:
+    title, body = LEGAL_DOCS[key]
+    st.caption(f"Son güncelleme: {LEGAL_GUNCELLEME}")
+    if order and key in ("on_bilgi", "mesafeli"):
+        st.markdown(
+            f"**Sipariş özeti** — Hizmet: **{html.escape(order['name'])}** · Toplam: **{order['price']:,} ₺ (KDV dahil)** · "
+            f"Ödeme: kredi/banka kartı (iyzico) · İfa: ödeme doğrulanınca hesaba anında tanımlanır".replace(",", ".")
+        )
+    st.markdown(body.format(**KVKK_BILGI))
+
+
+@st.dialog("Sözleşmeler ve Politikalar", width="large")
+def show_legal_dialog(key: str = "kullanim") -> None:
+    labels = {k: v[0] for k, v in LEGAL_DOCS.items()}
+    labels["kvkk"] = "KVKK Aydınlatma Metni"
+    sel = st.selectbox("Metin", list(labels.keys()), index=list(labels.keys()).index(key),
+                       format_func=lambda k: labels[k], key="legal_sel")
+    if sel == "kvkk":
+        render_kvkk_text()
+    else:
+        render_legal_doc(sel)
+
+
+def legal_consent_box(order: Dict[str, Any], key: str) -> bool:
+    """Ödeme öncesi zorunlu onay. True dönerse ödeme başlatılabilir."""
+    with st.expander("Ön Bilgilendirme Formu ve Mesafeli Hizmet Sözleşmesi (okumak için tıklayın)"):
+        render_legal_doc("on_bilgi", order)
+        st.markdown("---")
+        render_legal_doc("mesafeli", order)
+        st.markdown("---")
+        render_legal_doc("iade")
+    return st.checkbox(
+        "Ön Bilgilendirme Formu'nu ve Mesafeli Hizmet Sözleşmesi'ni okudum, kabul ediyorum. Hizmetin ödeme onayıyla "
+        "hemen ifasına başlanmasını onaylıyorum; ifasına başlanan kısım için cayma hakkımın sona ereceğini biliyorum.",
+        key=f"legal_ok_{key}",
+    )
+
+
+def consent_record() -> Dict[str, str]:
+    return {"version": LEGAL_SURUM, "at": datetime.now().isoformat(timespec="seconds"), "ip": client_ip()}
+
+
 
 # ==============================================================================
 # GİRİŞ / KAYIT VE TANITIM SAYFASI (giriş yapmamış ziyaretçiler)
@@ -5918,12 +6163,18 @@ def _register_form() -> None:
             render_kvkk_text()
         # KVKK 2026/347 ilke kararı: aydınlatma metni için onay değil, okunduğuna dair beyan alınır
         read_notice = st.checkbox("KVKK Aydınlatma Metni'ni okudum, bilgi edindim.")
+        with st.expander("Kullanım Şartları (okumak için tıklayın)", icon=":material/gavel:"):
+            render_legal_doc("kullanim")
+        terms_ok = st.checkbox("Kullanım Şartları'nı okudum ve kabul ediyorum.", key="reg_terms")
         minor_ok = True
         if role == "ogrenci":
             minor_ok = st.checkbox("18 yaşından küçüksem bu platformu velimin bilgisi ve izniyle kullanıyorum.")
         if st.form_submit_button("Hesap oluştur", type="primary", width="stretch"):
             if not read_notice:
                 st.error("Devam etmek için Aydınlatma Metni'ni okuduğunuzu işaretleyin.")
+                return
+            if not terms_ok:
+                st.error("Devam etmek için Kullanım Şartları'nı kabul edin.")
                 return
             if not minor_ok:
                 st.error("18 yaşından küçükseniz velinizin bilgisi ve izni gereklidir; ilgili kutuyu işaretleyin.")
@@ -6187,6 +6438,13 @@ LANDING_CSS = """
 .st-key-lp_navbar button { min-height: 2.6rem !important; height: 2.6rem; padding-top: 0 !important; padding-bottom: 0 !important; }
 .st-key-lp_theme_toggle button { border: 0 !important; background: transparent !important; color: #475569 !important; }
 .st-key-lp_theme_toggle button:hover { background: #F1F5F9 !important; color: #0F172A !important; }
+
+/* Yasal bağlantılar: düz yazı görünümü */
+.st-key-lp_legal_links button { border: 0 !important; background: transparent !important; color: #64748B !important;
+    font-weight: 500 !important; min-height: 0 !important; padding: 0.2rem 0 !important; }
+.st-key-lp_legal_links button:hover { color: #0F172A !important; text-decoration: underline; background: transparent !important; }
+.st-key-lp_legal_links button p { font-size: 0.82rem !important; }
+.lp-legal-line { color: #94A3B8; font-size: 0.78rem; text-align: center; margin: 0.4rem 0 1.5rem 0; }
 """
 
 UI_THEME_CSS_LANDING = """
@@ -6642,14 +6900,29 @@ def render_landing() -> None:
         f"<span>{contact}</span></div>",
         unsafe_allow_html=True,
     )
-    _f1, _f2, _f3 = st.columns([2, 1, 2])
-    with _f2:
-        kvkk_clicked = st.button("KVKK Aydınlatma Metni", key="landing_kvkk", width="stretch")
+    legal_links = [("kullanim", "Kullanım Şartları"), ("on_bilgi", "Ön Bilgilendirme"), ("mesafeli", "Mesafeli Sözleşme"),
+                   ("iade", "İptal ve İade"), ("cerez", "Çerez Politikası")]
+    with st.container(key="lp_legal_links"):
+        f_cols = st.columns(len(legal_links) + 1)
+        for f_col, (lk, ltitle) in zip(f_cols, legal_links):
+            with f_col:
+                if st.button(ltitle, key=f"lp_legal_{lk}", width="stretch"):
+                    st.session_state["lp_legal_open"] = lk
+        with f_cols[-1]:
+            kvkk_clicked = st.button("KVKK Aydınlatma Metni", key="landing_kvkk", width="stretch")
+    st.markdown(
+        f'<div class="lp lp-legal-line">{html.escape(KVKK_BILGI["unvan"])} · {html.escape(KVKK_BILGI["adres"])} · '
+        f'MERSİS/Vergi no: {html.escape(KVKK_BILGI["vergi_no"])}</div>',
+        unsafe_allow_html=True,
+    )
 
     # Pencereler sayfanın sonunda, hiçbir sütunun içinde olmadan açılır (aynı anda yalnızca biri)
     auth_mode = st.session_state.pop("lp_auth_mode", None)
+    legal_key = st.session_state.pop("lp_legal_open", None)
     if auth_mode:
         auth_dialog(auth_mode)
+    elif legal_key:
+        show_legal_dialog(legal_key)
     elif kvkk_clicked or st.session_state.pop("lp_kvkk_open", False):
         show_kvkk_dialog()
 
@@ -9271,9 +9544,10 @@ elif current_page == "Öğretmene Sor":
             pb_mail = bc2.text_input("E-posta", value=USER.get("email", ""), key="pk_mail")
             pb_tc = bc3.text_input("T.C. kimlik no", max_chars=11, key="pk_tc",
                                    help="iyzico fatura için ister; yalnızca ödeme isteğine eklenir, saklanmaz.")
+            pk_ok = legal_consent_box({"name": f"Öğretmene Sor {sel_pack['name']}", "price": int(sel_pack["price"])}, "pack")
             pa1, pa2, pa3 = st.columns(3)
             with pa1:
-                if st.button("Ödeme formunu aç", key="pk_pay", type="primary", width="stretch"):
+                if st.button("Ödeme formunu aç", key="pk_pay", type="primary", width="stretch", disabled=not pk_ok):
                     nm = pb_name.split()
                     try:
                         res_dict = initialize_iyzico_checkout(
@@ -9286,7 +9560,7 @@ elif current_page == "Öğretmene Sor":
                     if res_dict.get("status") == "success" and res_dict.get("token"):
                         db.create_payment(res_dict["token"], USER["id"], int(sel_pack["price"]), "soru_paketi",
                                           {"kind": "help_credits", "pack": sel_pack["id"], "credits": sel_pack["credits"],
-                                           "name": f"Öğretmene Sor {sel_pack['name']}"})
+                                           "name": f"Öğretmene Sor {sel_pack['name']}", "consent": consent_record()})
                         st.session_state["iyzico_last_response"] = res_dict
                         st.success("Ödeme formu hazır. Ödedikten sonra 'Ödemeyi tamamladım' butonuna bas.")
                     else:
@@ -9729,6 +10003,9 @@ elif current_page == "Profilim & Rozetler":
                         st.error(str(exc))
     with st.expander("KVKK Aydınlatma Metni", icon=":material/policy:"):
         render_kvkk_text()
+    with st.expander("Sözleşmeler ve politikalar", icon=":material/gavel:"):
+        pf_doc = st.selectbox("Metin", list(LEGAL_DOCS.keys()), format_func=lambda k: LEGAL_DOCS[k][0], key="pf_legal")
+        render_legal_doc(pf_doc)
     if ROLE != "ogretmen":
         target_id = USER["id"] if ROLE != "veli" else LIVE_STUDENT_ID
         if target_id:
