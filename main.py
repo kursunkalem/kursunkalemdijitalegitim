@@ -1516,6 +1516,62 @@ BADGES: Dict[str, Tuple[str, str, str]] = {
 }
 
 
+# Her rozetin kendi simgesi (24x24 alan, beyaz çizim; {c} rozetin rengi)
+BADGE_GLYPHS: Dict[str, str] = {
+    # İlk Adım: bayrak
+    "ilk_deneme": '<path d="M7.5 20.5V3.8" stroke="#FFF" stroke-width="2" stroke-linecap="round"/>'
+                  '<path d="M7.5 4.5h10.2l-2.6 3.7 2.6 3.8H7.5z" fill="#FFF"/>',
+    # Isınıyoruz: alev
+    "seri_3": '<path d="M12 2.8c.9 3.6 5.4 5.6 5.4 10.4a5.4 5.4 0 0 1-10.8 0c0-2.6 1.5-4.1 2.6-5.4.3 1.8 1.2 2.9 2.4 2.9-.9-2.6-.5-5 .4-7.9z" fill="#FFF"/>'
+              '<path d="M12 12.6c.5 1.5 2.2 2.3 2.2 4a2.2 2.2 0 0 1-4.4 0c0-1.2.9-1.9 1.4-2.5.2.7.5 1 .8 1-.2-.9-.2-1.6 0-2.5z" fill="{c}"/>',
+    # Haftanın Yıldızı: yıldız
+    "seri_7": '<path d="M12 2.6l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 16.9l-5.6 2.9 1.1-6.2L3 9.2l6.2-.9z" fill="#FFF"/>',
+    # Durdurulamaz: roket
+    "seri_30": '<path d="M12 2.6c3.2 2.1 4.7 5.8 4.2 10.4l-2 2.3H9.8l-2-2.3C7.3 8.4 8.8 4.7 12 2.6z" fill="#FFF"/>'
+               '<circle cx="12" cy="8.8" r="1.7" fill="{c}"/>'
+               '<path d="M7.9 12.4 5.2 15.6l.6 2.2 3.1-2.2zM16.1 12.4l2.7 3.2-.6 2.2-3.1-2.2z" fill="#FFF"/>'
+               '<path d="M10.6 16.6 12 21l1.4-4.4" stroke="#FFF" stroke-width="1.6" fill="none" stroke-linejoin="round"/>',
+    # Yüzlük: 100
+    "soru_100": '<text x="12" y="15.6" text-anchor="middle" font-family="Arial, sans-serif" font-size="9.5" '
+                'font-weight="900" fill="#FFF" letter-spacing="-0.4">100</text>',
+    # Soru Canavarı: sevimli canavar
+    "soru_500": '<path d="M7.2 6.6 5.6 3.4M16.8 6.6l1.6-3.2" stroke="#FFF" stroke-width="1.8" stroke-linecap="round"/>'
+                '<path d="M5 20v-8.3a7 7 0 0 1 14 0V20l-2.3-1.6-2.4 1.6-2.3-1.6-2.3 1.6-2.4-1.6z" fill="#FFF"/>'
+                '<circle cx="9.4" cy="11.2" r="1.7" fill="{c}"/><circle cx="14.6" cy="11.2" r="1.7" fill="{c}"/>'
+                '<path d="M10 15.2h4l-.9 1.3-1.1-1-1.1 1z" fill="{c}"/>',
+    # Keskin Nişancı: hedef tahtası ve ok
+    "isabet_90": '<circle cx="11" cy="13" r="7.6" fill="none" stroke="#FFF" stroke-width="1.8"/>'
+                 '<circle cx="11" cy="13" r="4.3" fill="none" stroke="#FFF" stroke-width="1.8"/>'
+                 '<circle cx="11" cy="13" r="1.5" fill="#FFF"/>'
+                 '<path d="M11 13 19.6 4.4" stroke="#FFF" stroke-width="1.8" stroke-linecap="round"/>'
+                 '<path d="M17 3.6h3.4V7" stroke="#FFF" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    # Hata Avcısı: büyüteç
+    "tekrar_10": '<circle cx="10.3" cy="10.3" r="5.8" fill="none" stroke="#FFF" stroke-width="2.2"/>'
+                 '<path d="M14.6 14.6 20 20" stroke="#FFF" stroke-width="3" stroke-linecap="round"/>'
+                 '<path d="M8.2 8.2l4.2 4.2M12.4 8.2l-4.2 4.2" stroke="#FFF" stroke-width="1.7" stroke-linecap="round"/>',
+    # Fotoğrafçı: fotoğraf makinesi
+    "foto_cozum": '<path d="M8.4 7.4 9.9 5h4.2l1.5 2.4z" fill="#FFF"/>'
+                  '<rect x="3.2" y="7.2" width="17.6" height="12.2" rx="2.6" fill="#FFF"/>'
+                  '<circle cx="12" cy="13.3" r="3.9" fill="{c}"/><circle cx="12" cy="13.3" r="1.7" fill="#FFF"/>'
+                  '<circle cx="17.6" cy="9.7" r="0.9" fill="{c}"/>',
+    # Ödev Kahramanı: tikli kalkan
+    "odev_5": '<path d="M12 2.8l7.4 3v5.6c0 4.6-3.1 7.9-7.4 9.6-4.3-1.7-7.4-5-7.4-9.6V5.8z" fill="#FFF"/>'
+              '<path d="M8.5 12.1l2.5 2.5 4.6-4.9" stroke="{c}" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+}
+
+
+def badge_glyph(code: str, color: str) -> str:
+    """Rozetin simgesi (24x24 koordinatında, yalnızca iç çizim)."""
+    return BADGE_GLYPHS.get(code, BADGE_GLYPHS["seri_7"]).replace("{c}", color)
+
+
+def badge_icon(code: str, color: str, size: int = 38) -> str:
+    """Renkli daire üzerinde rozet simgesi (tanıtım sayfası ve yıldız panosu için)."""
+    return (f'<svg aria-hidden="true" width="{size}" height="{size}" viewBox="0 0 24 24">'
+            f'<circle cx="12" cy="12" r="12" fill="{color}"/>'
+            f'<g transform="translate(12 12) scale(0.68) translate(-12 -12)">{badge_glyph(code, color)}</g></svg>')
+
+
 def earned_badges(ctx: Dict[str, Any]) -> List[str]:
     """ctx: streak, total_solved, exams, last_exam_size, last_exam_accuracy,
     reviews_completed, photo_solves, assignments_done"""
@@ -1629,6 +1685,8 @@ def suggest_difficulty(recent_accuracies: List[float], current: str = "Orta-Zor"
 
 gamify = SimpleNamespace(
     BADGES=BADGES,
+    badge_icon=badge_icon,
+    badge_glyph=badge_glyph,
     DIFFICULTY_LEVELS=DIFFICULTY_LEVELS,
     REVIEW_GAPS=REVIEW_GAPS,
     advance_review=advance_review,
@@ -4432,15 +4490,14 @@ def record_exam(correct: int, wrong: int, blank: int, source: str, assignment_id
     check_and_award_badges()
 
 
-def badge_svg(color: str, earned: bool) -> str:
-    fill = color if earned else "#E2E8F0"
+def badge_svg(color: str, earned: bool, code: str = "seri_7") -> str:
+    fill = color if earned else "#CBD5E1"
     stroke = "#0F172A" if earned else "#94A3B8"
     return (
         f'<svg aria-hidden="true" width="44" height="44" viewBox="0 0 48 48">'
         f'<path d="M16 4h16l-4 12h-8z" fill="{stroke}" opacity="0.25"/>'
         f'<circle cx="24" cy="28" r="15" fill="{fill}" stroke="{stroke}" stroke-width="2.5"/>'
-        f'<path d="M24 20l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" '
-        f'fill="#FFFFFF" stroke="{stroke}" stroke-width="1.2" stroke-linejoin="round"/></svg>'
+        f'<g transform="translate(24 28) scale(0.78) translate(-12 -12)">{gamify.badge_glyph(code, fill)}</g></svg>'
     )
 
 
@@ -4450,7 +4507,7 @@ def render_badge_grid(earned: Dict[str, str]) -> None:
         got = code in earned
         when = datetime.fromisoformat(earned[code]).strftime("%d.%m.%Y") if got else how
         cells.append(
-            f'<div class="kp-badge {"kp-badge-on" if got else "kp-badge-off"}">{badge_svg(color, got)}'
+            f'<div class="kp-badge {"kp-badge-on" if got else "kp-badge-off"}">{badge_svg(color, got, code)}'
             f'<div class="kp-badge-name">{html.escape(name)}</div>'
             f'<div class="kp-badge-sub">{html.escape(when)}</div></div>'
         )
@@ -6510,9 +6567,9 @@ LANDING_CSS = """
 .lp-badge { display: flex; align-items: center; gap: 0.7rem; border: 1px solid #E2E8F0; border-radius: 12px; padding: 0.6rem 0.75rem; background: #FFFFFF; }
 .lp-badge b { display: block; font-size: 0.9rem; color: #0F172A; }
 .lp-badge span { display: block; font-size: 0.78rem; color: #64748B; line-height: 1.35; }
-.lp-badge-ico { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-    box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.18); }
-.lp-badge-ico svg { width: 20px; height: 20px; }
+.lp-badge-ico { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 3px 0 rgba(15, 23, 42, 0.12); }
+.lp-badge-ico svg { width: 40px; height: 40px; display: block; }
 .lp-badge.star { border-color: #FCA5A5; background: #FEF2F2; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.08); }
 .lp-star-body { padding: 1rem 1.1rem 0.9rem 1.1rem; }
 .lp-star .kp-stars { border: 0; padding: 0; }
@@ -6748,7 +6805,7 @@ STARS_CSS = """
 .kp-stars-rank { width: 24px; height: 24px; border-radius: 50%; background: #F1F5F9; color: #475569; font-size: 0.75rem; font-weight: 700;
     display: flex; align-items: center; justify-content: center; flex: 0 0 24px; }
 .kp-stars-name { font-weight: 600; color: #0F172A; flex: 1; }
-.kp-stars-dots { display: flex; gap: 3px; } .kp-stars-dots i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.kp-stars-dots { display: flex; gap: 3px; } .kp-stars-dots span { display: inline-flex; } .kp-stars-dots svg { display: block; }
 .kp-stars-meta { color: #64748B; font-size: 0.84rem; white-space: nowrap; } .kp-stars-meta b { color: #C2410C; }
 </style>
 """
@@ -6765,7 +6822,7 @@ def stars_board_html(rows: List[Dict[str, Any]], use_short: bool, me_id: Optiona
         color = medals.get(r["rank"])
         rank_style = f' style="background:{color};color:#FFFFFF"' if color else ""
         dots = "".join(
-            f'<i title="{html.escape(gamify.BADGES[c][0])}" style="background:{gamify.BADGES[c][2]}"></i>'
+            f'<span title="{html.escape(gamify.BADGES[c][0])}">{gamify.badge_icon(c, gamify.BADGES[c][2], 20)}</span>'
             for c in r["badges"] if c in gamify.BADGES
         )
         name = r["short"] if use_short else r["name"]
@@ -6784,16 +6841,12 @@ def _tl_para(n: Any) -> str:
 
 
 def _lp_badge_grid() -> str:
-    """Uygulamadaki gerçek rozetler (gamify.BADGES) vitrin kartları olarak."""
-    medal = (
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#FFFFFF" d="M12 2.8l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.1'
-        'l-5.2 2.7 1-5.8L3.6 8.9l5.8-.8z"/></svg>'
-    )
+    """Uygulamadaki gerçek rozetler (gamify.BADGES) vitrin kartları olarak, her biri kendi simgesiyle."""
     cards = []
     for code, (name, how, color) in gamify.BADGES.items():
         star = " star" if code == "seri_7" else ""
         cards.append(
-            f'<div class="lp-badge{star}"><div class="lp-badge-ico" style="background:{color}">{medal}</div>'
+            f'<div class="lp-badge{star}"><div class="lp-badge-ico">{gamify.badge_icon(code, color, 40)}</div>'
             f"<div><b>{html.escape(name)}</b><span>{html.escape(how)}</span></div></div>"
         )
     return f'<div class="lp lp-badges">{"".join(cards)}</div>'
@@ -6801,8 +6854,9 @@ def _lp_badge_grid() -> str:
 
 def _lp_star_board() -> str:
     """Örnek 'Haftanın Yıldızları' panosu; uygulamadaki gerçek panoyla aynı çizimi kullanır, gerçek öğrenci içermez."""
-    sample = [("Ayşe K.", 7, 84, 9, ["seri_3", "seri_7", "ilk_deneme"]), ("Mert T.", 7, 61, 7, ["seri_3", "seri_7"]),
-              ("Elif Y.", 6, 112, 6, ["seri_3", "soru_100"]), ("Can D.", 5, 47, 5, ["seri_3"]), ("Zeynep A.", 4, 58, 2, ["foto_cozum"])]
+    sample = [("Ayşe K.", 7, 84, 9, ["seri_3", "seri_7", "isabet_90"]), ("Sinan K.", 7, 61, 7, ["seri_3", "seri_7"]),
+              ("Burak A.", 6, 112, 6, ["seri_3", "soru_100"]), ("Elif Ö.", 5, 47, 5, ["seri_3", "foto_cozum"]),
+              ("Gülnur K.", 4, 58, 2, ["tekrar_10"])]
     rows = [{"user_id": -(k + 1), "name": n, "short": n, "rank": k + 1, "active_days": a, "weekly_solved": q, "streak": sk, "badges": b}
             for k, (n, a, q, sk, b) in enumerate(sample)]
     return f"""
