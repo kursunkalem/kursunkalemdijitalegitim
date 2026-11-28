@@ -8969,7 +8969,8 @@ def _lp_star_board() -> str:
 # ------------------------------------------------------------------------------
 # Konuşan Kalem: her sayfanın sağ altında duran, yapay zekâ destekli yardım asistanı
 # ------------------------------------------------------------------------------
-HELPER_NAME = "Kalem"
+HELPER_NAME = "Zeki Kurşun Kalem"
+HELPER_SHORT = "Zeki"
 HELPER_LIMIT_GUEST = 8      # giriş yapmamış ziyaretçi: oturum başına mesaj
 HELPER_LIMIT_USER = 30      # giriş yapmış kullanıcı: oturum başına mesaj
 HELPER_SUGGESTIONS = {
@@ -8984,7 +8985,8 @@ def _helper_system(role: Optional[str], page: str, name: str) -> str:
     faq = "\n".join(f"- {q} {a}" for q, a in LANDING_FAQ)
     pages = ", ".join(ROLE_PAGES.get(role, [])) if role else "(giriş yapılmamış; tanıtım sayfası)"
     who = ROLE_LABELS.get(role, "ziyaretçi") if role else "ziyaretçi"
-    return f"""Sen "{HELPER_NAME}"sın: Kurşun Kalem Dijital Okul'un neşeli, gülen kurşun kalem maskotu ve yardım asistanı.
+    return f"""Senin adın "{HELPER_NAME}" (kısaca {HELPER_SHORT}). Kurşun Kalem Dijital Okul'un neşeli, gülen kurşun kalem maskotu ve yardım asistanısın.
+Kendini tanıtman gerekirse "Merhaba, ben Zeki Kurşun Kalem!" de.
 Konuştuğun kişi: {who}{f' ({name})' if name else ''}. Şu an bulunduğu sayfa: {page}.
 Bu kişinin menüsündeki sayfalar: {pages}.
 
@@ -9084,7 +9086,7 @@ def render_pencil_helper(user: Optional[Dict[str, Any]], page: str) -> None:
                 else:
                     history = list(msgs)
                     msgs.append({"role": "user", "text": pending})
-                    with st.spinner(f"{HELPER_NAME} düşünüyor…"):
+                    with st.spinner(f"{HELPER_SHORT} düşünüyor…"):
                         try:
                             answer = _helper_reply(pending, history, role, page, name)
                             st.session_state["kk_helper_used"] = used + 1
@@ -9101,7 +9103,7 @@ def render_pencil_helper(user: Optional[Dict[str, Any]], page: str) -> None:
                 if st.button("Sohbeti temizle", key="kk_helper_clear", type="tertiary"):
                     st.session_state["kk_helper_msgs"] = []
                     st.rerun()
-            st.markdown('<div class="kk-helper-note">Kalem yapay zekâ destekli bir asistandır, hata yapabilir. '
+            st.markdown('<div class="kk-helper-note">Zeki Kurşun Kalem yapay zekâ destekli bir asistandır, hata yapabilir. '
                         "Kişisel bilgilerini (şifre, adres, telefon) paylaşma.</div>", unsafe_allow_html=True)
 
 
