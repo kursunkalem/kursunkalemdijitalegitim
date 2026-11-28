@@ -1731,6 +1731,9 @@ try:
 
     if not os.path.exists(".streamlit/config.toml"):
         _st_config.set_option("theme.primaryColor", "#1D4ED8")
+        # Ziyaretçiye geliştirici menüsü ve hata ayrıntısı gösterilmez (asıl ayar config.toml'da)
+        _st_config.set_option("client.toolbarMode", "minimal")
+        _st_config.set_option("client.showErrorDetails", "none")
 except Exception:
     pass
 
@@ -3803,7 +3806,17 @@ PRO_INNER_CSS = """
 .kp-eyebrow { transform: none !important; box-shadow: none !important; }
 """
 
+# Sağ üstteki Streamlit menüsü, paylaş/yıldız/GitHub simgeleri ve "çalışıyor" göstergesi gizlenir.
+# Yalnızca Secrets'taki [ekip] yoneticiler listesindeki hesaplar menüyü görmeye devam eder.
+HIDE_CHROME_CSS = """
+[data-testid="stToolbar"], [data-testid="stToolbarActions"], [data-testid="stMainMenu"], #MainMenu,
+[data-testid="stAppDeployButton"], .stAppDeployButton, [data-testid="stDecoration"],
+[data-testid="stStatusWidget"], footer { display: none !important; visibility: hidden !important; }
+"""
+
 css_to_inject = REFINED_OFFICE_CSS + ("\n" + FUN_THEME_CSS if FUN_ACTIVE else ("\n" + PRO_INNER_CSS if _theme_user else ""))
+if not is_team_admin(_theme_user):
+    css_to_inject += "\n" + HIDE_CHROME_CSS
 if EXTERNAL_CSS_PATH.exists():
     try:
         ext_css = EXTERNAL_CSS_PATH.read_text(encoding="utf-8").strip()
