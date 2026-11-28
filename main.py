@@ -211,6 +211,35 @@ CREATE TABLE IF NOT EXISTS report_log (
     sent_at TEXT NOT NULL,
     PRIMARY KEY (user_id, week)
 );
+CREATE TABLE IF NOT EXISTS lessons (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    grade TEXT,
+    branch TEXT,
+    outcome TEXT,
+    scenes_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'taslak',
+    created_at TEXT NOT NULL,
+    approved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS lesson_videos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    grade TEXT,
+    branch TEXT,
+    outcome TEXT,
+    url TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS class_lessons (
+    class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    shared_at TEXT NOT NULL,
+    PRIMARY KEY (class_id, kind, item_id)
+);
 """
 
 
@@ -221,7 +250,7 @@ def _now() -> str:
 _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "classes",
            "class_members", "assignments", "submissions", "payments", "report_log",
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
-           "help_credit_ledger", "user_prefs"]
+           "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -664,6 +693,134 @@ def student_classes(user_id: int) -> List[Dict[str, Any]]:
         "JOIN users u ON u.id = c.teacher_id WHERE m.user_id = ? ORDER BY c.name",
         (user_id,),
     )
+
+
+# ------------------------------------------------------------------------------
+# Animasyonlu dersler ve video kütüphanesi
+# lessons.status: 'kisisel' (öğrencinin kendi ürettiği), 'taslak' (öğretmen, onay bekliyor), 'onayli'
+# class_lessons: öğretmenin onaylı dersini ya da videosunu sınıfıyla paylaşması (kind: 'ders' | 'video')
+# ------------------------------------------------------------------------------
+def save_lesson(owner_id: int, title: str, scenes: List[Dict[str, Any]], grade: str = "", branch: str = "",
+                outcome: str = "", status: str = "taslak") -> int:
+    if status not in ("kisisel", "taslak", "onayli"):
+        raise ValueError("Geçersiz ders durumu.")
+    return _insert_id(
+        "INSERT INTO lessons (owner_id, title, grade, branch, outcome, scenes_json, status, created_at, approved_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (owner_id, (title or "Ders").strip()[:160], grade, branch, outcome, json.dumps(scenes, ensure_ascii=False),
+         status, _now(), _now() if status == "onayli" else None),
+    )
+
+
+def _lesson_row(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not row:
+        return None
+    out = dict(row)
+    try:
+        out["scenes"] = json.loads(out.get("scenes_json") or "[]")
+    except Exception:
+        out["scenes"] = []
+    return out
+
+
+def get_lesson(lesson_id: int) -> Optional[Dict[str, Any]]:
+    return _lesson_row(_q("SELECT * FROM lessons WHERE id = ?", (lesson_id,), one=True))
+
+
+def owner_lessons(owner_id: int) -> List[Dict[str, Any]]:
+    return [_lesson_row(r) for r in _q("SELECT * FROM lessons WHERE owner_id = ? ORDER BY id DESC", (owner_id,))]
+
+
+def update_lesson(owner_id: int, lesson_id: int, title: str, scenes: List[Dict[str, Any]]) -> None:
+    _x("UPDATE lessons SET title = ?, scenes_json = ? WHERE id = ? AND owner_id = ?",
+       ((title or "Ders").strip()[:160], json.dumps(scenes, ensure_ascii=False), lesson_id, owner_id))
+
+
+def approve_lesson(owner_id: int, lesson_id: int) -> None:
+    _x("UPDATE lessons SET status = 'onayli', approved_at = ? WHERE id = ? AND owner_id = ? AND status = 'taslak'",
+       (_now(), lesson_id, owner_id))
+
+
+def delete_lesson(owner_id: int, lesson_id: int) -> None:
+    if _x("DELETE FROM lessons WHERE id = ? AND owner_id = ?", (lesson_id, owner_id)):
+        _x("DELETE FROM class_lessons WHERE kind = 'ders' AND item_id = ?", (lesson_id,))
+
+
+def add_lesson_video(owner_id: int, title: str, url: str, grade: str = "", branch: str = "", outcome: str = "") -> int:
+    if not (title or "").strip():
+        raise ValueError("Videoya bir başlık yazın.")
+    clean = clean_video_url(url)
+    if not clean:
+        raise ValueError("Video bağlantısını yazın.")
+    return _insert_id(
+        "INSERT INTO lesson_videos (owner_id, title, grade, branch, outcome, url, created_at) VALUES (?,?,?,?,?,?,?)",
+        (owner_id, title.strip()[:160], grade, branch, outcome, clean, _now()),
+    )
+
+
+def owner_videos(owner_id: int) -> List[Dict[str, Any]]:
+    return _q("SELECT * FROM lesson_videos WHERE owner_id = ? ORDER BY id DESC", (owner_id,))
+
+
+def delete_lesson_video(owner_id: int, video_id: int) -> None:
+    if _x("DELETE FROM lesson_videos WHERE id = ? AND owner_id = ?", (video_id, owner_id)):
+        _x("DELETE FROM class_lessons WHERE kind = 'video' AND item_id = ?", (video_id,))
+
+
+def share_with_class(teacher_id: int, class_id: int, kind: str, item_id: int, share: bool = True) -> None:
+    """Öğretmen yalnızca kendi sınıfıyla, yalnızca kendi onaylı dersini ya da videosunu paylaşabilir."""
+    if kind not in ("ders", "video"):
+        raise ValueError("Geçersiz içerik türü.")
+    if not _q("SELECT id FROM classes WHERE id = ? AND teacher_id = ?", (class_id, teacher_id), one=True):
+        raise ValueError("Bu sınıf size ait değil.")
+    if kind == "ders":
+        ok = _q("SELECT id FROM lessons WHERE id = ? AND owner_id = ? AND status = 'onayli'", (item_id, teacher_id), one=True)
+    else:
+        ok = _q("SELECT id FROM lesson_videos WHERE id = ? AND owner_id = ?", (item_id, teacher_id), one=True)
+    if not ok:
+        raise ValueError("Yalnızca onayladığınız dersleri ve kendi videolarınızı paylaşabilirsiniz.")
+    if share:
+        _x("INSERT INTO class_lessons (class_id, kind, item_id, shared_at) VALUES (?,?,?,?) ON CONFLICT DO NOTHING",
+           (class_id, kind, item_id, _now()))
+    else:
+        _x("DELETE FROM class_lessons WHERE class_id = ? AND kind = ? AND item_id = ?", (class_id, kind, item_id))
+
+
+def item_shared_classes(teacher_id: int, kind: str, item_id: int) -> List[int]:
+    rows = _q("SELECT cl.class_id FROM class_lessons cl JOIN classes c ON c.id = cl.class_id "
+              "WHERE c.teacher_id = ? AND cl.kind = ? AND cl.item_id = ?", (teacher_id, kind, item_id))
+    return [int(r["class_id"]) for r in rows]
+
+
+def student_shared_lessons(student_id: int) -> List[Dict[str, Any]]:
+    """Öğrencinin üye olduğu sınıflarla paylaşılmış, öğretmen onaylı dersler."""
+    rows = _q(
+        "SELECT DISTINCT l.*, c.name AS class_name, u.name AS teacher_name FROM class_lessons cl "
+        "JOIN class_members m ON m.class_id = cl.class_id JOIN classes c ON c.id = cl.class_id "
+        "JOIN lessons l ON l.id = cl.item_id JOIN users u ON u.id = l.owner_id "
+        "WHERE cl.kind = 'ders' AND m.user_id = ? AND l.status = 'onayli' AND l.owner_id = c.teacher_id "
+        "ORDER BY l.id DESC",
+        (student_id,),
+    )
+    return [_lesson_row(r) for r in rows]
+
+
+def student_shared_videos(student_id: int) -> List[Dict[str, Any]]:
+    return _q(
+        "SELECT DISTINCT v.*, c.name AS class_name, u.name AS teacher_name FROM class_lessons cl "
+        "JOIN class_members m ON m.class_id = cl.class_id JOIN classes c ON c.id = cl.class_id "
+        "JOIN lesson_videos v ON v.id = cl.item_id JOIN users u ON u.id = v.owner_id "
+        "WHERE cl.kind = 'video' AND m.user_id = ? AND v.owner_id = c.teacher_id ORDER BY v.id DESC",
+        (student_id,),
+    )
+
+
+def can_view_lesson(user_id: int, lesson: Optional[Dict[str, Any]]) -> bool:
+    if not lesson:
+        return False
+    if int(lesson["owner_id"]) == int(user_id):
+        return True
+    return any(int(l["id"]) == int(lesson["id"]) for l in student_shared_lessons(user_id))
 
 
 def short_name(full_name: str) -> str:
@@ -1403,6 +1560,20 @@ db = SimpleNamespace(
     class_members=class_members,
     class_overview=class_overview,
     class_stars=class_stars,
+    save_lesson=save_lesson,
+    get_lesson=get_lesson,
+    owner_lessons=owner_lessons,
+    update_lesson=update_lesson,
+    approve_lesson=approve_lesson,
+    delete_lesson=delete_lesson,
+    add_lesson_video=add_lesson_video,
+    owner_videos=owner_videos,
+    delete_lesson_video=delete_lesson_video,
+    share_with_class=share_with_class,
+    item_shared_classes=item_shared_classes,
+    student_shared_lessons=student_shared_lessons,
+    student_shared_videos=student_shared_videos,
+    can_view_lesson=can_view_lesson,
     set_class_stars_public=set_class_stars_public,
     short_name=short_name,
     class_parents=class_parents,
@@ -2085,6 +2256,7 @@ LANDING_TEAM: List[Dict[str, str]] = []
 
 PAGES = [
     "Ana Sayfa",
+    "Animasyonlu Ders",
     "Soru & Redaksiyon Fabrikası",
     "Öğrenci Portalı & Çözüm",
     "Dijimentor",
@@ -2104,12 +2276,12 @@ PAGES = [
 # Hangi rol hangi sayfaları görür
 ROLE_PAGES: Dict[str, List[str]] = {
     "ogrenci": [
-        "Ana Sayfa", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
+        "Ana Sayfa", "Animasyonlu Ders", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
         "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
     "veli": ["Ana Sayfa", "Veli Takip Paneli", "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler"],
     "ogretmen": [
-        "Ana Sayfa", "Soru & Redaksiyon Fabrikası", "Soru Bankam", "Sınıflarım", "Öğrenci Röntgeni",
+        "Ana Sayfa", "Soru & Redaksiyon Fabrikası", "Soru Bankam", "Animasyonlu Ders", "Sınıflarım", "Öğrenci Röntgeni",
         "B2B Lisans & Kurum", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
 }
@@ -2215,6 +2387,10 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
         "Sınıflarım, Ödevler & Sınıf Analizi",
         "Sınıf oluşturun, öğrencileri kodla davet edin, test atayın ve kazanım bazlı sınıf karşılaştırmasını görün.",
     ),
+    "Animasyonlu Ders": (
+        "Animasyonlu Ders Anlatımı",
+        "Konu sahne sahne anlatılır: satırlar kalemle yazılır, anlatım sesli okunur, ders mini bir soruyla biter.",
+    ),
     "Profilim & Rozetler": (
         "Profilim, Seri & Rozetler",
         "Günlük hedefini ayarla, serini ve rozetlerini gör, veli bağlantı kodunu paylaş.",
@@ -2293,6 +2469,7 @@ CHIP_BY_LABEL: Dict[str, Dict[str, str]] = {c["label"]: c for c in HERO_PILL_CHI
 NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
     (None, [("Ana Sayfa", "Ana Sayfa", ":material/home:")]),
     ("Modüller", [
+        ("Animasyonlu Ders", "Animasyonlu Ders", ":material/smart_display:"),
         ("Soru & Redaksiyon Fabrikası", "Soru & Redaksiyon", ":material/edit_note:"),
         ("Soru Bankam", "Soru Bankam", ":material/inventory_2:"),
         ("Öğrenci Portalı & Çözüm", "Öğrenci Portalı", ":material/quiz:"),
@@ -2318,6 +2495,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
 
 # Ana sayfadaki modül kartları: (kısaltma, başlık, açıklama, hedef sayfa, arka plan, yazı rengi)
 MODULE_CARDS: List[Tuple[str, str, str, str, str, str]] = [
+    ("AD", "Animasyonlu Ders", "Konu sahne sahne, kalemle yazılarak ve sesli anlatılır; sonunda mini soru.", "Animasyonlu Ders", "#FEF9C3", "#A16207"),
     ("SR", "Soru & Redaksiyon", "Kazanım etiketli soru üretimi; yayın öncesi öğretmen kontrolü için düzenlenebilir.", "Soru & Redaksiyon Fabrikası", "#EFF6FF", "#1D4ED8"),
     ("DM", "Dijimentor", "Seviyene göre her hafta yenilenen kişisel çalışma planı.", "Dijimentor", "#F0FDF4", "#15803D"),
     ("MD", "Mini Deneme", "Süre takipli denemeler ve otomatik hata defteri.", "Öğrenci Portalı & Çözüm", "#FEF3C7", "#B45309"),
@@ -2329,6 +2507,7 @@ MODULE_CARDS: List[Tuple[str, str, str, str, str, str]] = [
 # Modül kartlarındaki çizgi ikonlar (kısaltma -> SVG içi)
 _SVG = '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>'
 MODULE_ICONS: Dict[str, str] = {
+    "AD": _SVG.format('<rect x="2" y="4" width="20" height="14" rx="3"/><path d="M10 8.5v5l4-2.5z"/><path d="M8 21h8"/>'),
     "SR": _SVG.format('<path d="M17 3l4 4L8 20H4v-4L17 3z"/><path d="M14 6l4 4"/>'),
     "DM": _SVG.format('<rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4M8 14l2 2 4-4"/>'),
     "MD": _SVG.format('<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>'),
@@ -5819,7 +5998,7 @@ Yalnızca hizmeti sunmak için gereken verileri işleriz. Kart bilgileriniz bize
 | Kimlik | Ad soyad | Öğrenci, veli, öğretmen |
 | İletişim | E-posta adresi, (varsa) telefon | Tüm kullanıcılar |
 | Hesap ve güvenlik | Kullanıcı rolü, şifrelenmiş parola (özet değeri), giriş kayıtları, IP adresi | Tüm kullanıcılar |
-| Eğitim ve performans | Sınıf düzeyi, çözülen sorular, deneme sonuçları, hata defteri, çalışma serisi, rozetler, ödev teslimleri | Öğrenci |
+| Eğitim ve performans | Sınıf düzeyi, çözülen sorular, deneme sonuçları, hata defteri, çalışma serisi, rozetler, ödev teslimleri, hazırladığı ya da izlediği animasyonlu dersler | Öğrenci |
 | Sınıf bilgileri | Sınıf adı, sınıf kodu, atanan ödevler | Öğretmen |
 | Veli bağlantısı | Velinin hangi öğrenciye bağlı olduğu | Veli |
 | Yüklediğiniz içerik | "Fotoğrafla Çöz" ve "Öğretmene Sor" ile gönderilen soru fotoğrafları, yazılan sorular ve notlar; çözüm ekibinin cevapları | Öğrenci, çözüm ekibi öğretmenleri |
@@ -6562,6 +6741,22 @@ LANDING_CSS = """
 .lp-parent-note { margin-top: 1rem; font-size: 0.86rem; color: #475569; background: #F8FAFC; border: 1px solid #EEF2F7; border-radius: 12px; padding: 0.8rem 1rem; text-align: left; }
 @media (max-width: 900px) { .lp-parent { grid-template-columns: 1fr; } }
 
+/* Animasyonlu ders tanıtımı */
+.lp-new { display: inline-block; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.04em; color: #FFFFFF; background: #DC2626;
+    border-radius: 999px; padding: 0.08rem 0.45rem; vertical-align: middle; margin-left: 0.15rem; }
+.lp-kicker .lp-new { margin: 0 0.3rem 0 0; }
+.lp-announce { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.84rem; color: #0F172A !important; text-decoration: none !important;
+    background: #FEF9C3; border: 1px solid #FDE047; border-radius: 999px; padding: 0.3rem 0.8rem 0.3rem 0.35rem; margin-bottom: 0.9rem; }
+.lp-announce b { background: #0F172A; color: #FDE047; border-radius: 999px; padding: 0.1rem 0.55rem; font-size: 0.72rem; }
+.lp-announce:hover { border-color: #EAB308; }
+.lp-why { display: flex; flex-direction: column; gap: 1rem; margin-bottom: 1.1rem; }
+.lp-why > div { display: flex; gap: 0.8rem; align-items: flex-start; }
+.lp-why-ico { flex: 0 0 40px; height: 40px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E2E8F0; display: flex;
+    align-items: center; justify-content: center; font-size: 1.2rem; box-shadow: 0 2px 0 rgba(15, 23, 42, 0.06); }
+.lp-why b { color: #0F172A; font-size: 0.98rem; } .lp-why p { color: #64748B; font-size: 0.88rem; line-height: 1.5; margin: 0.15rem 0 0 0; }
+.lp-announce { display: none; }
+@media (min-width: 640px) { .lp-announce { display: inline-flex; } }
+
 /* Rozet vitrini */
 .lp-badges { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.65rem; }
 .lp-badge { display: flex; align-items: center; gap: 0.7rem; border: 1px solid #E2E8F0; border-radius: 12px; padding: 0.6rem 0.75rem; background: #FFFFFF; }
@@ -6692,7 +6887,7 @@ LANDING_FEATURES: List[Tuple[str, str, str, str]] = [
      "Onaylı sorulardan tek tıkla Word kitapçık ve optik form çıkarın; sınıfta kâğıtla uygulayın.",
      "Soru & Redaksiyon Fabrikası"),
     ("student", "Öğrenci Uygulaması",
-     "Fotoğrafla soru çözümü, mini deneme, hata defteri, tekrar testleri, seri ve rozetler.",
+     "Animasyonlu ders, fotoğrafla soru çözümü, mini deneme, hata defteri, tekrar testleri, seri ve rozetler.",
      "Fotoğrafla Çöz|Öğrenci Portalı & Çözüm"),
 ]
 
@@ -6704,6 +6899,11 @@ LANDING_FAQ: List[Tuple[str, str]] = [
     ("Yapay zekânın ürettiği sorular doğru mu?",
      "Yapay zekâ hata yapabilir. Bu yüzden öğretmenin verdiği ödevlerde her soru önce taslak olarak gelir; öğretmen okuyup "
      "düzeltmeden ve onaylamadan öğrenciye gitmez. Bireysel paketlerde ise sorular öğretmen onayından geçmeden üretilir."),
+    ("Animasyonlu ders nasıl çalışıyor?",
+     "Sınıfı, dersi ve kazanımı seçersiniz; yapay zekâ konuyu 6–8 sahnelik bir derse çevirir. Her sahnede satırlar kalemle "
+     "yazılır, önemli yer vurgulanır, anlatım tarayıcının Türkçe sesiyle okunur ve ders mini bir soruyla biter. Video dosyası "
+     "indirilmez, ders sayfada oynar. Öğretmen dersi izleyip düzeltir, onayladığını sınıfıyla paylaşır; kendi video "
+     "bağlantılarını da aynı yere ekleyebilir. Yapay zekâ hata yapabileceği için öğretmen onaylı dersler ayrıca işaretlenir."),
     ("Veli olarak ne görürüm?",
      "Ücretsiz veli hesabı açıp çocuğunuzun Profil sayfasındaki 6 haneli bağlantı koduyla hesapları eşleştirirsiniz. "
      "Çalışma günlerini, çözülen soru sayısını, doğru-yanlış dağılımını ve zorlandığı kazanımları görürsünüz; "
@@ -6752,6 +6952,13 @@ def auth_dialog(mode: str = "login") -> None:
         _register_form()
 
 
+def _start_lesson_trial(role: str) -> None:
+    st.session_state["reg_role_pending"] = db.ROLE_LABELS[role]
+    st.session_state["post_login_page"] = ["Animasyonlu Ders"]
+    st.session_state["post_login_title"] = "Animasyonlu Ders"
+    st.session_state["lp_auth_mode"] = "register"
+
+
 def _start_teacher_trial() -> None:
     st.session_state["reg_role_pending"] = db.ROLE_LABELS["ogretmen"]
     st.session_state["post_login_page"] = ["Soru Bankam"]
@@ -6794,6 +7001,322 @@ def _lp_app_window() -> str:
         </div>
     </div>
     """
+
+
+# ==============================================================================
+# ANİMASYONLU DERS ANLATIMI
+# Yapay zekâ konuyu sahnelere böler; oynatıcı her sahneyi adım adım "kalemle yazar",
+# önemli yeri vurgular, anlatımı tarayıcının Türkçe sesiyle okur ve sonda mini soru sorar.
+# Video dosyası üretilmez: ders sayfada canlı oynar, ek paket gerekmez.
+# ==============================================================================
+LESSON_QUOTA_COST = 2  # bir ders üretimi kaç soru hakkı harcar
+LESSON_SCENE_TYPES = {
+    "giris": "Giriş", "kavram": "Kavram", "adim": "Adım adım", "kural": "Kural",
+    "ornek": "Örnek", "ozet": "Özet", "soru": "Sıra sende",
+}
+
+SAMPLE_LESSON: Dict[str, Any] = {
+    "baslik": "Üslü İfadelerde Çarpma",
+    "sinif": "8. Sınıf · Matematik",
+    "sahneler": [
+        {"tur": "giris", "baslik": "Bugünün sorusu",
+         "anlatim": "Merhaba! Bugün tabanları aynı olan üslü ifadeleri nasıl çarptığımızı öğreneceğiz. İki üssü beş çarpı iki üssü üç kaç eder?",
+         "satirlar": ["2^5 · 2^3 = ?"], "vurgu": "Tabanlar aynıysa işimiz çok kolay!"},
+        {"tur": "kavram", "baslik": "Üs ne demek?",
+         "anlatim": "Üs, tabanın kendisiyle kaç kez çarpılacağını gösterir. İki üssü üç, ikiyi üç kez çarpmak demektir; sonuç sekizdir.",
+         "satirlar": ["2^3 = 2 · 2 · 2", "Taban: 2    Üs: 3", "2^3 = 8"], "vurgu": ""},
+        {"tur": "adim", "baslik": "Açarak görelim",
+         "anlatim": "İkinin beşinci ve üçüncü kuvvetlerini açalım. Toplam sekiz tane iki çarpılıyor. Yani sonuç iki üssü sekiz.",
+         "satirlar": ["2^5 · 2^3", "= (2·2·2·2·2) · (2·2·2)", "= 8 tane 2'nin çarpımı", "= 2^8"], "vurgu": "5 + 3 = 8"},
+        {"tur": "kural", "baslik": "Kuralımız",
+         "anlatim": "Buradan kuralımız çıkıyor: tabanlar aynıysa üsleri toplarız. Dikkat, üsler çarpılmaz, toplanır!",
+         "satirlar": ["a^m · a^n = a^(m+n)", "Tabanlar aynı → üsler toplanır"], "vurgu": "Üsler çarpılmaz, toplanır!"},
+        {"tur": "ornek", "baslik": "Bir örnek daha",
+         "anlatim": "Üç üssü dört çarpı üç üssü iki. Tabanlar aynı, üsleri topluyoruz: dört artı iki altı. Üç üssü altı, yedi yüz yirmi dokuz eder.",
+         "satirlar": ["3^4 · 3^2", "= 3^(4+2)", "= 3^6", "= 729"], "vurgu": ""},
+        {"tur": "ozet", "baslik": "Aklında kalsın",
+         "anlatim": "Özetleyelim: taban aynıysa üsleri topla. Tabanlar farklıysa bu kural geçerli değil.",
+         "satirlar": ["Aynı taban → üsleri topla", "Farklı taban → bu kural geçmez"], "vurgu": "a^m · a^n = a^(m+n)"},
+        {"tur": "soru", "baslik": "Sıra sende",
+         "anlatim": "Şimdi sıra sende. Beş üssü iki çarpı beş üssü dört işleminin sonucu hangisidir?",
+         "satirlar": [], "vurgu": "",
+         "soru": {"metin": "5^2 · 5^4 işleminin sonucu hangisidir?", "secenekler": ["5^6", "5^8", "25^6", "10^6"],
+                  "dogru": 0, "aciklama": "Tabanlar aynı (5), üsler toplanır: 2 + 4 = 6. Sonuç 5^6. Üsleri çarpıp 5^8 demek en sık yapılan hatadır."}},
+    ],
+}
+
+LESSON_SYSTEM_PROMPT = (
+    "Sen Türkiye'de MEB Türkiye Yüzyılı Maarif Modeli müfredatını çok iyi bilen, sabırlı ve sıcak anlatımlı bir öğretmensin. "
+    "Verilen kazanım için kısa, animasyonlu bir ders senaryosu hazırlarsın. Yalnızca geçerli JSON döndürürsün; açıklama, "
+    "markdown ya da kod bloğu yazmazsın."
+)
+
+LESSON_PROMPT_TEMPLATE = """Sınıf: {grade}
+Ders: {branch}
+Öğrenme alanı: {area}
+Kazanım / konu: {outcome}
+{extra}
+Bu konu için 6–8 sahnelik animasyonlu bir ders hazırla. Kurallar:
+- Dil sade, sıcak ve öğrencinin yaşına uygun olsun; öğrenciye "sen" diye hitap et.
+- Sahne türleri: "giris" (merak uyandıran soru), "kavram", "adim" (çözümü adım adım), "kural", "ornek", "ozet", "soru".
+- İlk sahne "giris", sondan bir önceki "ozet", son sahne "soru" olsun. Arada en az bir "ornek" ve bir "adim" bulunsun.
+- "anlatim": seslendirilecek metin, 1–3 kısa cümle. Matematik ifadelerini okunduğu gibi yaz (ör. "iki üssü beş").
+- "satirlar": ekrana tek tek yazılacak en fazla 5 kısa satır. Üs için ^ kullan (2^5, a^(m+n)), çarpma için ·, kök için √.
+- "vurgu": sahnenin en önemli tek cümlesi (yoksa boş metin).
+- "soru" sahnesinde "soru" alanı olsun: metin, 4 seçenek, doğru seçeneğin 0'dan başlayan sırası ("dogru") ve kısa açıklama.
+  Çeldiriciler öğrencilerin gerçekten yaptığı hatalardan gelsin. Doğru cevabın kesinlikle doğru olduğundan emin ol.
+- Bilgiler doğru olsun; emin olmadığın bilgiyi yazma.
+
+Şu biçimde JSON döndür:
+{{"baslik": "...", "sahneler": [{{"tur": "giris", "baslik": "...", "anlatim": "...", "satirlar": ["..."], "vurgu": "..."}},
+ ..., {{"tur": "soru", "baslik": "Sıra sende", "anlatim": "...", "satirlar": [], "vurgu": "",
+ "soru": {{"metin": "...", "secenekler": ["...", "...", "...", "..."], "dogru": 0, "aciklama": "..."}}}}]}}"""
+
+
+def _clip_text(value: Any, limit: int) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+def normalize_lesson(data: Any) -> Dict[str, Any]:
+    """Model çıktısını güvenli, sınırlı bir ders yapısına çevirir; bozuksa ValueError verir."""
+    if not isinstance(data, dict):
+        raise ValueError("Ders biçimi okunamadı.")
+    scenes_in = data.get("sahneler")
+    if not isinstance(scenes_in, list):
+        raise ValueError("Derste sahne bulunamadı.")
+    scenes: List[Dict[str, Any]] = []
+    for sc in scenes_in[:10]:
+        if not isinstance(sc, dict):
+            continue
+        tur = str(sc.get("tur") or "kavram").strip().lower()
+        if tur not in LESSON_SCENE_TYPES:
+            tur = "kavram"
+        item: Dict[str, Any] = {
+            "tur": tur,
+            "baslik": _clip_text(sc.get("baslik"), 80) or LESSON_SCENE_TYPES[tur],
+            "anlatim": _clip_text(sc.get("anlatim"), 420),
+            "satirlar": [_clip_text(x, 90) for x in (sc.get("satirlar") or []) if _clip_text(x, 90)][:5],
+            "vurgu": _clip_text(sc.get("vurgu"), 120),
+        }
+        if tur == "soru":
+            q = sc.get("soru") if isinstance(sc.get("soru"), dict) else {}
+            opts = [_clip_text(o, 80) for o in (q.get("secenekler") or [])][:4]
+            try:
+                correct = int(q.get("dogru"))
+            except Exception:
+                correct = -1
+            if len(opts) < 2 or not all(opts) or not (0 <= correct < len(opts)) or not _clip_text(q.get("metin"), 300):
+                continue  # bozuk soru sahnesi atlanır
+            item["soru"] = {"metin": _clip_text(q.get("metin"), 300), "secenekler": opts, "dogru": correct,
+                            "aciklama": _clip_text(q.get("aciklama"), 300)}
+        if item["anlatim"] or item["satirlar"] or item.get("soru"):
+            scenes.append(item)
+    if len(scenes) < 3:
+        raise ValueError("Ders çok kısa çıktı; lütfen tekrar deneyin.")
+    return {"baslik": _clip_text(data.get("baslik"), 120) or scenes[0]["baslik"], "sahneler": scenes}
+
+
+def parse_lesson_json(raw: str) -> Dict[str, Any]:
+    text = (raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("Yapay zekâ geçerli bir ders döndürmedi; lütfen tekrar deneyin.")
+    try:
+        return normalize_lesson(json.loads(text[start:end + 1]))
+    except json.JSONDecodeError:
+        raise ValueError("Yapay zekâ geçerli bir ders döndürmedi; lütfen tekrar deneyin.")
+
+
+def generate_lesson(grade: str, branch: str, area: str, outcome: str, extra: str = "") -> Dict[str, Any]:
+    prompt = LESSON_PROMPT_TEMPLATE.format(
+        grade=grade, branch=branch, area=area or "-", outcome=outcome,
+        extra=f"Öğretmenin/öğrencinin notu: {_clip_text(extra, 300)}" if extra.strip() else "",
+    )
+    last_err: Exception = ValueError("Ders üretilemedi.")
+    for _ in range(2):  # biçim bozuksa bir kez daha dener
+        try:
+            return parse_lesson_json(call_gemini_text(prompt, LESSON_SYSTEM_PROMPT))
+        except ValueError as exc:
+            last_err = exc
+    raise last_err
+
+
+LESSON_PLAYER_HTML = r"""<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box} body{margin:0;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;background:transparent;color:#0F172A}
+.pl{border:1px solid #E2E8F0;border-radius:18px;overflow:hidden;background:#FFFFFF;box-shadow:0 10px 30px rgba(15,23,42,.08)}
+.top{display:flex;align-items:center;gap:.6rem;padding:.7rem 1rem;border-bottom:1px solid #EEF2F7;background:#F8FAFC}
+.top b{font-size:.95rem} .top small{color:#64748B;font-size:.78rem;margin-left:auto}
+.stage{position:relative;height:__STAGE__px;background-color:#FFFDF6;
+ background-image:linear-gradient(rgba(29,78,216,.07) 1px,transparent 1px),linear-gradient(90deg,rgba(29,78,216,.07) 1px,transparent 1px);
+ background-size:26px 26px;padding:1.2rem 1.6rem;overflow:hidden}
+.chip{display:inline-block;font-size:.72rem;font-weight:700;letter-spacing:.04em;color:#1D4ED8;background:#DBEAFE;border-radius:999px;padding:.2rem .65rem}
+.chip.soru{color:#B45309;background:#FEF3C7} .chip.kural{color:#B91C1C;background:#FEE2E2} .chip.ozet{color:#047857;background:#D1FAE5}
+h2{font-family:'Baloo 2','Plus Jakarta Sans',sans-serif;font-size:1.65rem;margin:.45rem 0 .8rem 0;line-height:1.15}
+.line{font-family:'Baloo 2','Plus Jakarta Sans',sans-serif;font-size:1.32rem;font-weight:600;margin:.25rem 0;white-space:pre-wrap;
+ clip-path:inset(-20% 100% -20% 0);position:relative;display:inline-block}
+.line.go{animation:write var(--d,1s) cubic-bezier(.45,0,.25,1) forwards}
+.rowwrap{display:block}
+@keyframes write{to{clip-path:inset(-20% 0 -20% 0)}}
+sup{font-size:.62em}
+.pen{position:absolute;width:30px;height:30px;pointer-events:none;opacity:0;transition:opacity .2s;z-index:3}
+.hl{margin-top:.9rem;display:inline-block;font-weight:700;font-size:1.02rem;position:relative;padding:.15rem .4rem;opacity:0}
+.hl::before{content:"";position:absolute;left:0;bottom:.1rem;height:.62em;width:0;background:#FDE047;z-index:-1;border-radius:4px;transition:width .6s ease}
+.hl.go{opacity:1} .hl.go::before{width:100%}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:.55rem;margin-top:.6rem;max-width:620px}
+.opt{border:2px solid #CBD5E1;background:#FFFFFF;border-radius:12px;padding:.6rem .8rem;font-size:1.08rem;font-weight:600;cursor:pointer;text-align:left;
+ font-family:inherit;color:#0F172A;transition:transform .12s,border-color .12s}
+.opt:hover{transform:translateY(-2px);border-color:#1D4ED8} .opt b{color:#1D4ED8;margin-right:.4rem}
+.opt.ok{border-color:#16A34A;background:#F0FDF4} .opt.no{border-color:#DC2626;background:#FEF2F2}
+.fb{margin-top:.7rem;font-size:.95rem;line-height:1.5;max-width:640px} .fb b.ok{color:#15803D} .fb b.no{color:#B91C1C}
+.sub{min-height:3.1rem;padding:.65rem 1rem;font-size:.92rem;line-height:1.45;color:#334155;border-top:1px solid #EEF2F7;background:#FFFFFF}
+.bar{display:flex;align-items:center;gap:.45rem;padding:.55rem .8rem;border-top:1px solid #EEF2F7;background:#F8FAFC;flex-wrap:wrap}
+.btn{border:1px solid #CBD5E1;background:#FFFFFF;border-radius:9px;padding:.38rem .7rem;font-size:.85rem;font-weight:600;cursor:pointer;color:#0F172A;font-family:inherit}
+.btn.p{background:#1D4ED8;border-color:#1D4ED8;color:#FFFFFF;min-width:92px} .btn:disabled{opacity:.4;cursor:default}
+.dots{display:flex;gap:4px;margin:0 .4rem;flex:1;min-width:120px} .dots i{flex:1;height:6px;border-radius:99px;background:#E2E8F0;cursor:pointer}
+.dots i.done{background:#93C5FD} .dots i.on{background:#1D4ED8}
+.end{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:rgba(255,253,246,.96);z-index:5;text-align:center}
+.end.show{display:flex} .end h3{font-family:'Baloo 2',sans-serif;font-size:1.9rem;margin:.2rem 0} .end p{color:#475569;margin:.2rem 0 1rem 0}
+.conf{position:absolute;width:9px;height:14px;top:-20px;z-index:6;animation:fall 1.6s ease-in forwards}
+@keyframes fall{to{transform:translateY(__STAGE__px) rotate(540deg);opacity:.2}}
+.note{font-size:.72rem;color:#94A3B8;margin-left:auto}
+@media (max-width:640px){h2{font-size:1.3rem}.line{font-size:1.08rem}.opts{grid-template-columns:1fr}.stage{padding:1rem}}
+@media (prefers-reduced-motion:reduce){.line.go{animation:none;clip-path:none}.hl::before{transition:none}}
+</style></head><body>
+<div class="pl">
+ <div class="top"><svg width="22" height="22" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#1D4ED8"/><path d="M9 7l8 5-8 5z" fill="#FFF"/></svg>
+  <b id="ttl"></b><small id="meta"></small></div>
+ <div class="stage" id="stage">
+  <span class="chip" id="chip"></span><h2 id="sh"></h2><div id="lines"></div><div class="hl" id="hl"></div>
+  <div id="quiz"></div>
+  <svg class="pen" id="pen" viewBox="0 0 24 24"><g transform="translate(4 20) rotate(45) scale(0.42)"><polygon points="0,0 -6,-11 6,-11" fill="#FDE7B0" stroke="#0F172A" stroke-width="2.6"/><polygon points="0,0 -2.6,-4.8 2.6,-4.8" fill="#0F172A"/><rect x="-6" y="-33" width="12" height="22" fill="#FACC15" stroke="#0F172A" stroke-width="2.6"/><rect x="-6" y="-38" width="12" height="5" fill="#CBD5E1" stroke="#0F172A" stroke-width="2.6"/><rect x="-6" y="-45" width="12" height="7" rx="3" fill="#F472B6" stroke="#0F172A" stroke-width="2.6"/></g></svg>
+  <div class="end" id="end"><div style="font-size:2.6rem">🎉</div><h3>Ders bitti!</h3><p id="endp"></p><button class="btn p" id="again">Baştan izle</button></div>
+ </div>
+ <div class="sub" id="sub"></div>
+ <div class="bar">
+  <button class="btn" id="prev" title="Önceki sahne">◀</button>
+  <button class="btn p" id="play">▶ Oynat</button>
+  <button class="btn" id="next" title="Sonraki sahne">▶</button>
+  <div class="dots" id="dots"></div>
+  <button class="btn" id="snd" title="Sesli anlatım">🔊 Ses</button>
+  <button class="btn" id="spd" title="Hız">1x</button>
+ </div>
+</div>
+<script>
+const L = __DATA__;
+const S = L.sahneler || [];
+const NAMES = {giris:"GİRİŞ",kavram:"KAVRAM",adim:"ADIM ADIM",kural:"KURAL",ornek:"ÖRNEK",ozet:"ÖZET",soru:"SIRA SENDE"};
+const $ = id => document.getElementById(id);
+let i = 0, playing = false, speed = 1, sound = true, timers = [], answered = {}, score = 0, ttsVoice = null, runId = 0;
+const synth = window.speechSynthesis;
+
+function esc(t){return String(t).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function math(t){ // 2^5 -> 2<sup>5</sup>, a^(m+n) -> a<sup>m+n</sup>
+  return esc(t).replace(/\^\(([^()]{1,24})\)/g,"<sup>$1</sup>").replace(/\^(-?[0-9a-zA-ZçğıöşüÇĞİÖŞÜ]{1,6})/g,"<sup>$1</sup>");
+}
+function pickVoice(){
+  if(!synth) return null;
+  const v = synth.getVoices().filter(v=>(v.lang||"").toLowerCase().startsWith("tr"));
+  return v.find(x=>/google|natural|online/i.test(x.name)) || v[0] || null;
+}
+if (synth){ ttsVoice = pickVoice(); synth.onvoiceschanged = () => { ttsVoice = pickVoice(); updSnd(); }; }
+function updSnd(){
+  const ok = !!(synth && ttsVoice);
+  $("snd").textContent = ok ? (sound ? "🔊 Ses" : "🔇 Ses") : "🔇 Ses yok";
+  $("snd").disabled = !ok;
+}
+function clearT(){ timers.forEach(clearTimeout); timers = []; if(synth) synth.cancel(); }
+function later(fn, ms){ timers.push(setTimeout(fn, ms)); }
+function words(t){ return (String(t||"").match(/\S+/g)||[]).length; }
+
+function dots(){
+  $("dots").innerHTML = S.map((_,k)=>`<i class="${k<i?"done":k===i?"on":""}" data-k="${k}" title="${esc(S[k].baslik)}"></i>`).join("");
+  $("dots").querySelectorAll("i").forEach(el=>el.onclick=()=>{ go(+el.dataset.k, playing); });
+}
+function movePen(el){
+  const st = $("stage").getBoundingClientRect(), r = el.getBoundingClientRect(), pen = $("pen");
+  pen.style.opacity = 1; pen.style.transition = "none";
+  pen.style.left = (r.left - st.left - 6) + "px"; pen.style.top = (r.top - st.top - 18) + "px";
+  requestAnimationFrame(()=>{ pen.style.transition = `left ${el.dataset.d}s cubic-bezier(.45,0,.25,1)`; pen.style.left = (r.right - st.left - 6) + "px"; });
+}
+function confetti(){
+  const cs=["#1D4ED8","#FACC15","#DC2626","#16A34A","#F472B6","#7C3AED"];
+  for(let k=0;k<28;k++){ const c=document.createElement("div"); c.className="conf";
+    c.style.left=Math.random()*100+"%"; c.style.background=cs[k%cs.length]; c.style.animationDelay=(Math.random()*.4)+"s";
+    $("stage").appendChild(c); setTimeout(()=>c.remove(),2200); }
+}
+
+function render(){
+  const sc = S[i], my = ++runId;
+  clearT(); dots();
+  $("end").classList.remove("show");
+  $("chip").textContent = NAMES[sc.tur] || ""; $("chip").className = "chip " + sc.tur;
+  $("sh").innerHTML = math(sc.baslik || "");
+  $("sub").textContent = sc.anlatim || "";
+  $("hl").className = "hl"; $("hl").innerHTML = sc.vurgu ? math(sc.vurgu) : "";
+  $("quiz").innerHTML = ""; $("pen").style.opacity = 0;
+  $("lines").innerHTML = (sc.satirlar||[]).map(t=>`<div class="rowwrap"><span class="line">${math(t)}</span></div>`).join("");
+  $("prev").disabled = i===0; $("next").disabled = i===S.length-1;
+  const lines = [...$("lines").querySelectorAll(".line")];
+  // Süre: anlatım uzunluğuna göre (sesli okuma yaklaşık 2,6 kelime/sn)
+  const talk = Math.max(2500, words(sc.anlatim) * 385) / speed;
+  const per = lines.length ? Math.min(2600, Math.max(900, (talk * 0.8) / lines.length)) : 0;
+  lines.forEach((el,k)=>{ const d=Math.min(1.6,Math.max(.6,(el.textContent.length*0.06)))/speed; el.dataset.d=d; el.style.setProperty("--d",d+"s");
+    later(()=>{ if(my!==runId) return; el.classList.add("go"); movePen(el); }, 350/speed + k*per); });
+  const linesEnd = 350/speed + lines.length*per;
+  later(()=>{ if(my!==runId) return; $("pen").style.opacity=0; if(sc.vurgu) $("hl").classList.add("go"); }, linesEnd + 200);
+  if (sc.tur === "soru" && sc.soru) later(()=>{ if(my===runId) quiz(sc); }, Math.min(linesEnd, 900/speed));
+  let spoken = false, moved = false;
+  const advance = () => { if (moved || my!==runId || !playing) return; if (sc.tur==="soru" && answered[i]===undefined) return; moved = true; next(true); };
+  if (playing && sound && synth && ttsVoice && sc.anlatim){
+    const u = new SpeechSynthesisUtterance(sc.anlatim); u.voice = ttsVoice; u.lang = ttsVoice.lang; u.rate = Math.min(1.6, 0.98*speed);
+    u.onend = () => later(advance, Math.max(800, linesEnd - talk + 900));
+    synth.speak(u); spoken = true;
+    later(advance, Math.max(talk * 1.8, linesEnd) + 3000);  // tarayıcı konuşma bitişini bildirmezse yedek
+  }
+  if (playing && !spoken) later(advance, Math.max(talk, linesEnd) + 1300/speed);
+}
+function quiz(sc){
+  const q = sc.soru, L4 = ["A","B","C","D"];
+  $("quiz").innerHTML = `<div style="font-size:1.12rem;font-weight:600;max-width:640px">${math(q.metin)}</div><div class="opts">${
+    q.secenekler.map((o,k)=>`<button class="opt" data-k="${k}"><b>${L4[k]}</b>${math(o)}</button>`).join("")}</div><div class="fb" id="fb"></div>`;
+  $("quiz").querySelectorAll(".opt").forEach(b=>b.onclick=()=>{
+    if (answered[i] !== undefined) return;
+    const k = +b.dataset.k, ok = k === q.dogru; answered[i] = ok; if (ok) score++;
+    $("quiz").querySelectorAll(".opt").forEach(x=>{ const kk=+x.dataset.k; if(kk===q.dogru) x.classList.add("ok"); else if(kk===k) x.classList.add("no"); });
+    $("fb").innerHTML = (ok ? '<b class="ok">Harika, doğru! </b>' : '<b class="no">Bu sefer olmadı. </b>') + math(q.aciklama || "");
+    if (ok) confetti();
+    if (playing) later(()=>{ if (i < S.length-1) next(true); else finish(); }, 3600/speed);
+  });
+}
+function finish(){
+  clearT(); playing = false; $("play").textContent = "▶ Oynat";
+  const qs = S.filter(s=>s.tur==="soru").length;
+  $("endp").textContent = qs ? `Sorulardan ${score} / ${qs} doğru. Tekrar izlemek ister misin?` : "Tekrar izlemek ister misin?";
+  $("end").classList.add("show"); confetti();
+}
+function go(k, keepPlaying){ i = Math.max(0, Math.min(S.length-1, k)); playing = !!keepPlaying; $("play").textContent = playing ? "⏸ Durdur" : "▶ Oynat"; render(); }
+function next(auto){ if (i >= S.length-1) { if (auto) finish(); return; } go(i+1, playing); }
+$("prev").onclick = ()=>go(i-1, playing);
+$("next").onclick = ()=>next(false);
+$("play").onclick = ()=>{ if (playing){ playing=false; clearT(); $("play").textContent="▶ Oynat"; } else { playing=true; $("play").textContent="⏸ Durdur"; render(); } };
+$("snd").onclick = ()=>{ sound=!sound; if(!sound && synth) synth.cancel(); updSnd(); };
+$("spd").onclick = ()=>{ speed = speed===1 ? 1.25 : speed===1.25 ? 0.85 : 1; $("spd").textContent = speed+"x"; if(playing) render(); };
+$("again").onclick = ()=>{ answered = {}; score = 0; go(0, true); };
+$("ttl").textContent = L.baslik || "Ders"; $("meta").textContent = (L.sinif ? L.sinif + " · " : "") + S.length + " sahne";
+updSnd(); render();
+</script></body></html>"""
+
+
+def lesson_player_html(lesson: Dict[str, Any], stage_height: int = 330) -> str:
+    """Dersi kendi kendine yeten bir HTML oynatıcıya çevirir (JSON güvenli biçimde gömülür)."""
+    data = json.dumps(lesson, ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
+    return LESSON_PLAYER_HTML.replace("__DATA__", data).replace("__STAGE__", str(int(stage_height)))
+
+
+def render_lesson_player(lesson: Dict[str, Any], stage_height: int = 330) -> None:
+    embed_html(lesson_player_html(lesson, stage_height), stage_height + 175)
 
 
 STARS_CSS = """
@@ -6892,9 +7415,9 @@ def render_landing() -> None:
                     <div class="lp-brand" style="--lp-d:{brand_delay};"><img src="{LOGO_DATA_URI}" alt=""/>
                         <span class="lp-brand-word"><span class="lp-brand-text">Kurşun Kalem Dijital Okul</span>{LP_PENCIL_SVG}</span></div>
                     <div class="lp-nav-links">
+                        <a href="#ders">Animasyonlu Ders <span class="lp-new">Yeni</span></a>
                         <a href="#nasil-calisir">Nasıl Çalışır?</a>
                         <a href="#veliler">Veliler İçin</a>
-                        <a href="#ozellikler">Özellikler</a>
                         <a href="#fiyatlar">Fiyatlar</a>
                         <a href="#sss">Sık Sorulanlar</a>
                     </div>
@@ -6921,6 +7444,7 @@ def render_landing() -> None:
         st.markdown(
             """
             <div class="lp">
+                <a class="lp-announce" href="#ders"><b>Yeni</b> Animasyonlu ders anlatımı: konu kalemle yazılarak, sesli anlatılıyor →</a>
                 <span class="lp-eyebrow">Yapay Zekâ Destekli Eğitim Platformu</span>
                 <h1 class="lp-hero-title">Soru Hazırlayın, Ödev Verin, <em class="lp-hl">Veliye Rapor Gönderin.</em></h1>
                 <p class="lp-lead">
@@ -6947,6 +7471,50 @@ def render_landing() -> None:
         )
     with hero_r:
         st.markdown(_lp_app_window(), unsafe_allow_html=True)
+
+    # ---------- Yeni: Animasyonlu ders (canlı demo) ----------
+    st.markdown(
+        """
+        <div class="lp lp-section lp-center" id="ders">
+            <div class="lp-kicker"><span class="lp-new">Yeni</span> Animasyonlu Ders</div>
+            <h2 class="lp-h2">Konu Kalemle Yazılsın, Sesli Anlatılsın, Soruyla Bitsin.</h2>
+            <p class="lp-sub">Kazanımı seçin; yapay zekâ konuyu sahne sahne bir derse çevirsin. Aşağıdaki ders gerçek oynatıcıdır:
+            <b>Oynat</b>'a basın ve izleyin.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    dm_l, dm_r = st.columns([1.45, 1], gap="large", vertical_alignment="center")
+    with dm_l:
+        render_lesson_player(SAMPLE_LESSON, stage_height=300)
+    with dm_r:
+        st.markdown(
+            """
+            <div class="lp lp-why">
+                <div><span class="lp-why-ico">✏️</span><div><b>Adım adım, kalemle yazılır</b>
+                    <p>Her satır tahtaya yazılır gibi belirir; öğrenci çözümün nereden nereye gittiğini görür.</p></div></div>
+                <div><span class="lp-why-ico">🔊</span><div><b>Sesli anlatım ve altyazı</b>
+                    <p>Anlatım Türkçe seslendirilir; sessiz ortamda altyazıyla izlenir. Hız ayarlanabilir.</p></div></div>
+                <div><span class="lp-why-ico">🎯</span><div><b>Sonunda mini soru</b>
+                    <p>Çeldiricileri gerçek öğrenci hatalarından gelen bir soru; cevabın hemen açıklaması.</p></div></div>
+                <div><span class="lp-why-ico">✅</span><div><b>Öğretmen onaylı paylaşım</b>
+                    <p>Öğretmen dersi izler, düzeltir, onaylar ve sınıfıyla paylaşır. Kendi videolarını da aynı yere ekler.</p></div></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        dl1, dl2 = st.columns(2)
+        with dl1:
+            if st.button("Öğrenci olarak dene", key="lp_lesson_student", type="primary", width="stretch"):
+                _start_lesson_trial("ogrenci")
+        with dl2:
+            if st.button("Öğretmen olarak dene", key="lp_lesson_teacher", width="stretch"):
+                _start_lesson_trial("ogretmen")
+    st.markdown(
+        '<div class="lp lp-badge-foot">5–12. sınıf, tüm kazanımlar · Video indirmeye gerek yok, ders sayfada oynar · '
+        "Yapay zekâ hata yapabilir; öğretmen onaylı dersler ayrıca işaretlenir.</div>",
+        unsafe_allow_html=True,
+    )
 
     # ---------- Soru onayı ----------
     st.markdown('<div class="lp-section"></div>', unsafe_allow_html=True)
@@ -7081,6 +7649,7 @@ def render_landing() -> None:
                         <li>Sınırsız sınıf ve öğrenci</li>
                         <li>Kazanım raporu ve öğrenci röntgeni</li>
                         <li>Veli raporu, kitapçık ve optik form</li>
+                        <li>Animasyonlu ders hazırlama ve sınıfla paylaşma</li>
                     </ul>
                 </div>
                 """,
@@ -7120,6 +7689,7 @@ def render_landing() -> None:
                     <div class="lp-price-desc">Öğretmeni sistemi kullanmayan öğrenciler için.</div>
                     <ul class="lp-price-list">
                         <li>Öğretmene Sor: ilk {HELP_FREE_TRIAL} soru ücretsiz</li>
+                        <li>Animasyonlu ders anlatımı</li>
                         <li>Fotoğrafla soru çözümü</li>
                         <li>Mini deneme ve hata defteri</li>
                         <li>Haftalık çalışma planı</li>
@@ -7225,6 +7795,7 @@ def render_landing() -> None:
             st.markdown(
                 """
                 <div class="lp lp-foot-col"><h4>PLATFORM</h4>
+                    <a href="#ders">Animasyonlu Ders</a>
                     <a href="#nasil-calisir">Nasıl Çalışır?</a>
                     <a href="#veliler">Veliler İçin</a>
                     <a href="#ozellikler">Özellikler</a>
@@ -10307,6 +10878,259 @@ elif current_page == "Soru Bankam":
 # ==============================================================================
 # 10. PROFİLİM & ROZETLER
 # ==============================================================================
+# ==============================================================================
+# ANİMASYONLU DERS: öğrenci izler; öğretmen hazırlar, onaylar, sınıfıyla paylaşır
+# ==============================================================================
+elif current_page == "Animasyonlu Ders":
+
+    def _lesson_picker(prefix: str) -> Tuple[str, str, str, str, str]:
+        g_default = USER.get("grade") if USER.get("grade") in GRADE_LEVELS_2027 else "8. Sınıf (LGS)"
+        lp1, lp2 = st.columns(2)
+        with lp1:
+            l_grade = st.selectbox("Sınıf", GRADE_LEVELS_2027, index=GRADE_LEVELS_2027.index(g_default), key=f"{prefix}_grade")
+            l_branch = st.selectbox("Ders", get_branches_for_grade_2027(l_grade), key=f"{prefix}_branch_{l_grade}")
+        with lp2:
+            l_area = st.selectbox("Öğrenme alanı", get_areas_for_grade_branch_2027(l_grade, l_branch),
+                                  key=f"{prefix}_area_{l_grade}_{l_branch}")
+            l_outcome = st.selectbox("Kazanım", get_outcomes_for_2027(l_grade, l_branch, l_area),
+                                     key=f"{prefix}_out_{l_grade}_{l_branch}_{l_area}")
+        lc1, lc2 = st.columns(2)
+        with lc1:
+            l_custom = st.text_input("Ya da konuyu kendin yaz (isteğe bağlı)", key=f"{prefix}_custom",
+                                     placeholder="Örn: Üslü ifadelerde çarpma")
+        with lc2:
+            l_note = st.text_input("Not (isteğe bağlı)", key=f"{prefix}_note",
+                                   placeholder="Örn: Daha çok örnek olsun, LGS sorusuyla bitsin")
+        return l_grade, l_branch, l_area, (l_custom.strip() or l_outcome), l_note
+
+    def _make_lesson(l_grade: str, l_branch: str, l_area: str, l_topic: str, l_note: str) -> Optional[Dict[str, Any]]:
+        ok_q, q_msg = consume_quota("question", LESSON_QUOTA_COST)
+        if not ok_q:
+            st.error(q_msg)
+            return None
+        with st.spinner("Ders sahne sahne hazırlanıyor…"):
+            try:
+                made = generate_lesson(l_grade, l_branch, l_area, l_topic, l_note)
+            except Exception as exc:
+                refund_quota("question", LESSON_QUOTA_COST)
+                st.error(f"Ders hazırlanamadı: {exc}")
+                return None
+        made["sinif"] = f"{l_grade} · {l_branch}"
+        return made
+
+    def _as_player(row: Dict[str, Any]) -> Dict[str, Any]:
+        return {"baslik": row["title"], "sinif": " · ".join(x for x in [row.get("grade"), row.get("branch")] if x),
+                "sahneler": row["scenes"]}
+
+    st.markdown(
+        '<div class="kp-banner kp-banner-hw"><b>Animasyonlu ders:</b> konu sahne sahne anlatılır; satırlar kalemle yazılır, '
+        'önemli yer vurgulanır, anlatım sesli okunur ve ders mini bir soruyla biter. '
+        'Ses, tarayıcının Türkçe sesiyle çalışır; ses yoksa altyazıyla izleyebilirsin.</div>',
+        unsafe_allow_html=True,
+    )
+
+    if ROLE == "ogretmen":
+        t_make, t_lib, t_vid = st.tabs(["Ders hazırla", "Ders kütüphanem", "Video kütüphanem"])
+        my_cls = db.teacher_classes(USER["id"])
+        cls_names = {c["id"]: c["name"] for c in my_cls}
+
+        def _share_box(kind: str, item_id: int, key: str) -> None:
+            if not my_cls:
+                st.caption("Paylaşmak için önce Sınıflarım sayfasından bir sınıf oluşturun.")
+                return
+            current = [cid for cid in db.item_shared_classes(USER["id"], kind, item_id) if cid in cls_names]
+            chosen = st.multiselect("Paylaşılan sınıflar", list(cls_names), default=current,
+                                    format_func=lambda cid: cls_names[cid], key=key,
+                                    help="Seçtiğiniz sınıflardaki öğrenciler bunu Animasyonlu Ders → Öğretmenimin dersleri sekmesinde görür.")
+            if set(chosen) != set(current):
+                for cid in set(chosen) - set(current):
+                    db.share_with_class(USER["id"], cid, kind, item_id, True)
+                for cid in set(current) - set(chosen):
+                    db.share_with_class(USER["id"], cid, kind, item_id, False)
+                st.toast("Paylaşım güncellendi.")
+                st.rerun()
+
+        def _scene_editor(row: Dict[str, Any]) -> None:
+            lid = row["id"]
+            with st.form(f"lesson_edit_{lid}", border=True):
+                new_title = st.text_input("Ders başlığı", value=row["title"], key=f"le_t_{lid}")
+                new_scenes: List[Dict[str, Any]] = []
+                for k, sc in enumerate(row["scenes"]):
+                    st.markdown(f"**Sahne {k + 1} · {LESSON_SCENE_TYPES.get(sc['tur'], sc['tur'])}**")
+                    e1, e2 = st.columns([1, 2])
+                    with e1:
+                        sb = st.text_input("Başlık", value=sc.get("baslik", ""), key=f"le_b_{lid}_{k}")
+                        sv = st.text_input("Vurgu", value=sc.get("vurgu", ""), key=f"le_v_{lid}_{k}")
+                    with e2:
+                        sa = st.text_area("Anlatım (seslendirilir)", value=sc.get("anlatim", ""), height=80, key=f"le_a_{lid}_{k}")
+                        ss = st.text_area("Ekrana yazılacak satırlar (her satır ayrı)", value="\n".join(sc.get("satirlar", [])),
+                                          height=80, key=f"le_s_{lid}_{k}")
+                    item = {"tur": sc["tur"], "baslik": sb, "anlatim": sa, "satirlar": ss.splitlines(), "vurgu": sv}
+                    if sc.get("soru"):
+                        q = sc["soru"]
+                        qm = st.text_input("Soru", value=q["metin"], key=f"le_qm_{lid}_{k}")
+                        qcols = st.columns(len(q["secenekler"]))
+                        opts = [qcols[j].text_input(f"Seçenek {'ABCD'[j]}", value=o, key=f"le_qo_{lid}_{k}_{j}")
+                                for j, o in enumerate(q["secenekler"])]
+                        qd = st.radio("Doğru seçenek", list(range(len(opts))), index=q["dogru"], horizontal=True,
+                                      format_func=lambda j: "ABCD"[j], key=f"le_qd_{lid}_{k}")
+                        qa = st.text_input("Açıklama", value=q.get("aciklama", ""), key=f"le_qa_{lid}_{k}")
+                        item["soru"] = {"metin": qm, "secenekler": opts, "dogru": qd, "aciklama": qa}
+                    new_scenes.append(item)
+                    st.divider()
+                if st.form_submit_button("Değişiklikleri kaydet", type="primary"):
+                    try:
+                        clean = normalize_lesson({"baslik": new_title, "sahneler": new_scenes})
+                        db.update_lesson(USER["id"], lid, clean["baslik"], clean["sahneler"])
+                        st.success("Ders güncellendi.")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+
+        with t_make:
+            st.caption(
+                f"Yapay zekâ dersi taslak olarak hazırlar (bir ders {LESSON_QUOTA_COST} soru hakkı harcar). "
+                "İzleyip gerekirse düzeltin; onayladığınız dersi sınıflarınızla paylaşabilirsiniz."
+            )
+            tg, tb, ta, tt, tn = _lesson_picker("tl")
+            if st.button("Ders taslağı hazırla", type="primary", key="tl_make", icon=":material/movie:"):
+                made = _make_lesson(tg, tb, ta, tt, tn)
+                if made:
+                    new_id = db.save_lesson(USER["id"], made["baslik"], made["sahneler"], tg, tb, tt, status="taslak")
+                    st.session_state["teacher_lesson_sel"] = new_id
+                    record_activity("Animasyonlu Ders", f"{made['baslik']} taslağı hazırlandı")
+                    st.rerun()
+            sel_lid = st.session_state.get("teacher_lesson_sel")
+            row = db.get_lesson(sel_lid) if sel_lid else None
+            if row and int(row["owner_id"]) == int(USER["id"]):
+                st.markdown(f"#### {html.escape(row['title'])}")
+                render_lesson_player(_as_player(row))
+                if row["status"] == "taslak":
+                    oc1, oc2 = st.columns([1, 3], vertical_alignment="center")
+                    with oc1:
+                        if st.button("İzledim, onaylıyorum", type="primary", key=f"tl_ok_{row['id']}", icon=":material/verified:"):
+                            db.approve_lesson(USER["id"], row["id"])
+                            record_activity("Animasyonlu Ders", f"{row['title']} onaylandı")
+                            st.rerun()
+                    oc2.caption("Onaylamadan önce bilgileri ve sorunun cevabını kontrol edin; düzeltmek için aşağıyı kullanın.")
+                else:
+                    st.success("Bu ders onaylı.")
+                    _share_box("ders", row["id"], f"share_make_{row['id']}")
+                with st.expander("Sahneleri düzenle", icon=":material/edit:"):
+                    _scene_editor(row)
+
+        with t_lib:
+            my_lessons = db.owner_lessons(USER["id"])
+            if not my_lessons:
+                st.info("Henüz dersiniz yok. Ders hazırla sekmesinden ilk dersinizi oluşturun.")
+            else:
+                lib_ids = [l["id"] for l in my_lessons]
+                lib_map = {l["id"]: l for l in my_lessons}
+                pick = st.selectbox(
+                    "Ders", lib_ids,
+                    index=lib_ids.index(st.session_state["teacher_lesson_sel"]) if st.session_state.get("teacher_lesson_sel") in lib_ids else 0,
+                    format_func=lambda i: f"{'✅' if lib_map[i]['status'] == 'onayli' else '📝'} {lib_map[i]['title']} · {lib_map[i].get('branch') or ''}",
+                    key="tl_lib_pick",
+                )
+                lrow = lib_map[pick]
+                render_lesson_player(_as_player(lrow))
+                lb1, lb2, lb3 = st.columns([1.2, 1.2, 1])
+                with lb1:
+                    if lrow["status"] == "taslak" and st.button("Onayla", type="primary", key=f"lib_ok_{pick}"):
+                        db.approve_lesson(USER["id"], pick)
+                        st.rerun()
+                with lb2:
+                    if st.button("Düzenle", key=f"lib_edit_{pick}", icon=":material/edit:"):
+                        st.session_state["teacher_lesson_sel"] = pick
+                        st.toast("Ders hazırla sekmesinde düzenleyebilirsiniz.")
+                with lb3:
+                    if st.button("Sil", key=f"lib_del_{pick}", icon=":material/delete:"):
+                        db.delete_lesson(USER["id"], pick)
+                        st.session_state.pop("teacher_lesson_sel", None)
+                        st.rerun()
+                if lrow["status"] == "onayli":
+                    _share_box("ders", pick, f"share_lib_{pick}")
+                else:
+                    st.caption("Taslak dersler öğrencilere gösterilemez; önce onaylayın.")
+
+        with t_vid:
+            st.caption("Kendi çektiğiniz ya da beğendiğiniz konu anlatım videolarını (YouTube, Vimeo, mp4) ekleyin, sınıflarınızla paylaşın.")
+            with st.form("add_video_form", border=True):
+                v1, v2 = st.columns(2)
+                v_title = v1.text_input("Başlık", placeholder="Örn: Üslü ifadeler konu anlatımı")
+                v_url = v2.text_input("Video bağlantısı", placeholder="https://www.youtube.com/watch?v=...")
+                v3, v4 = st.columns(2)
+                v_grade = v3.selectbox("Sınıf", [""] + GRADE_LEVELS_2027, format_func=lambda g: g or "—")
+                v_branch = v4.text_input("Ders (isteğe bağlı)", placeholder="Örn: Matematik")
+                if st.form_submit_button("Videoyu ekle", type="primary"):
+                    try:
+                        db.add_lesson_video(USER["id"], v_title, v_url, v_grade, v_branch)
+                        record_activity("Animasyonlu Ders", f"{v_title} videosu eklendi")
+                        st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+            for v in db.owner_videos(USER["id"]):
+                with st.expander(f"🎬 {v['title']}" + (f" · {v['grade']}" if v.get("grade") else "")):
+                    render_lesson_video(v["url"])
+                    _share_box("video", v["id"], f"share_vid_{v['id']}")
+                    if st.button("Videoyu sil", key=f"vid_del_{v['id']}", icon=":material/delete:"):
+                        db.delete_lesson_video(USER["id"], v["id"])
+                        st.rerun()
+
+    else:  # öğrenci
+        shared_l = db.student_shared_lessons(USER["id"])
+        shared_v = db.student_shared_videos(USER["id"])
+        t_watch, t_teacher, t_mine = st.tabs(
+            ["Ders izle", f"Öğretmenimin dersleri ({len(shared_l) + len(shared_v)})", "Kaydettiklerim"]
+        )
+        with t_watch:
+            st.caption(
+                f"Konuyu seç, yapay zekâ senin için animasyonlu bir ders hazırlasın (bir ders {LESSON_QUOTA_COST} soru hakkı). "
+                "Yapay zekâ hata yapabilir; emin olamadığın yeri öğretmenine sor."
+            )
+            sg, sb, sa, stp, sn = _lesson_picker("sl")
+            if st.button("Dersimi hazırla", type="primary", key="sl_make", icon=":material/play_circle:"):
+                made = _make_lesson(sg, sb, sa, stp, sn)
+                if made:
+                    new_id = db.save_lesson(USER["id"], made["baslik"], made["sahneler"], sg, sb, stp, status="kisisel")
+                    st.session_state["student_lesson_sel"] = new_id
+                    record_activity("Animasyonlu Ders", f"{made['baslik']} izlendi")
+                    st.rerun()
+            cur_id = st.session_state.get("student_lesson_sel")
+            cur = db.get_lesson(cur_id) if cur_id else None
+            if cur and db.can_view_lesson(USER["id"], cur):
+                render_lesson_player(_as_player(cur))
+            else:
+                st.markdown("##### Önce bir örnek izle")
+                render_lesson_player(SAMPLE_LESSON)
+        with t_teacher:
+            if not shared_l and not shared_v:
+                st.info("Öğretmenin henüz bir ders paylaşmadı. Sınıfına katıldıysan, paylaştığı dersler burada görünür.")
+            if shared_l:
+                tl_ids = [l["id"] for l in shared_l]
+                tl_map = {l["id"]: l for l in shared_l}
+                tpick = st.selectbox("Öğretmen onaylı dersler", tl_ids,
+                                     format_func=lambda i: f"✅ {tl_map[i]['title']} · {tl_map[i]['teacher_name']} ({tl_map[i]['class_name']})",
+                                     key="sl_teacher_pick")
+                render_lesson_player(_as_player(tl_map[tpick]))
+            for v in shared_v:
+                with st.expander(f"🎬 {v['title']} · {v['teacher_name']}"):
+                    render_lesson_video(v["url"])
+        with t_mine:
+            mine = [l for l in db.owner_lessons(USER["id"]) if l["status"] == "kisisel"]
+            if not mine:
+                st.info("Hazırladığın dersler burada saklanır; istediğin zaman tekrar izleyebilirsin.")
+            else:
+                m_ids = [l["id"] for l in mine]
+                m_map = {l["id"]: l for l in mine}
+                mpick = st.selectbox("Derslerim", m_ids,
+                                     format_func=lambda i: f"{m_map[i]['title']} · {m_map[i].get('branch') or ''}", key="sl_mine_pick")
+                render_lesson_player(_as_player(m_map[mpick]))
+                if st.button("Bu dersi sil", key=f"sl_del_{mpick}", icon=":material/delete:"):
+                    db.delete_lesson(USER["id"], mpick)
+                    st.session_state.pop("student_lesson_sel", None)
+                    st.rerun()
+
 elif current_page == "Profilim & Rozetler":
     pf_l, pf_r = st.columns([1, 1], gap="large")
     with pf_l:
