@@ -397,6 +397,17 @@ def _run(sql: str, params: tuple, fetch: str) -> Any:
             conn.close()
 
 
+def _cleanup_invalid_coaches() -> None:
+    """Öğretmen olmayan hesaplara yanlışlıkla açılmış koç profillerini ve atamalarını kaldırır."""
+    try:
+        bad = _q("SELECT p.user_id FROM coach_profiles p JOIN users u ON u.id = p.user_id WHERE u.role <> 'ogretmen'")
+        for r in bad:
+            _x("UPDATE coach_assignments SET active = 0 WHERE coach_id = ?", (r["user_id"],))
+            _x("DELETE FROM coach_profiles WHERE user_id = ?", (r["user_id"],))
+    except Exception:
+        pass
+
+
 def init_db() -> None:
     with _lock:
         if PG_URL:
@@ -1003,6 +1014,9 @@ def coach_profile(user_id: int) -> Optional[Dict[str, Any]]:
 
 
 def save_coach_profile(user_id: int, branches: List[str], grades: List[str], capacity: int, active: bool, bio: str) -> None:
+    u = get_user(user_id)
+    if not u or u["role"] != "ogretmen":
+        raise ValueError("Koç profili yalnızca öğretmen hesaplarında oluşturulabilir.")
     cap = max(1, min(int(capacity or COACH_DEFAULT_CAPACITY), 60))
     _x(
         "INSERT INTO coach_profiles (user_id, branches, grades, capacity, active, bio, updated_at) VALUES (?,?,?,?,?,?,?) "
@@ -1031,7 +1045,8 @@ def active_coach_assignment(student_id: int, coach_id: Optional[int] = None) -> 
 def pick_coach(branch: str = "", grade: str = "") -> Optional[int]:
     """Branşı ve sınıf düzeyi uyan, kapasitesi dolmamış en az yüklü koç."""
     best: Optional[Tuple[int, int, int]] = None
-    for p in _q("SELECT * FROM coach_profiles WHERE active = 1"):
+    for p in _q("SELECT p.* FROM coach_profiles p JOIN users u ON u.id = p.user_id "
+                "WHERE p.active = 1 AND u.role = 'ogretmen'"):
         branches, grades = _split_list(p.get("branches")), _split_list(p.get("grades"))
         if branch and branches and branch not in branches:
             continue
@@ -1058,8 +1073,9 @@ def assign_coach(student_id: int, ends_at: str, branch: str = "", grade: str = "
     if coach_id is None:
         raise ValueError("Şu an boşta koç öğretmen yok; ilk boşalan koç atanacak.")
     prof = coach_profile(int(coach_id))
-    if not prof:
-        raise ValueError("Bu kişinin koç profili yok.")
+    coach_user = get_user(int(coach_id))
+    if not prof or not coach_user or coach_user["role"] != "ogretmen":
+        raise ValueError("Bu kişi koç olarak atanamaz (koç profili olan bir öğretmen hesabı olmalı).")
     if coach_load(int(coach_id)) >= int(prof["capacity"]):
         raise ValueError("Bu koçun kapasitesi dolu.")
     if current:
@@ -1100,7 +1116,8 @@ def coach_notes_for_student(student_id: int, limit: int = 12) -> List[Dict[str, 
 
 
 def coach_overview() -> List[Dict[str, Any]]:
-    rows = _q("SELECT p.*, u.name, u.email FROM coach_profiles p JOIN users u ON u.id = p.user_id ORDER BY u.name")
+    rows = _q("SELECT p.*, u.name, u.email FROM coach_profiles p JOIN users u ON u.id = p.user_id "
+              "WHERE u.role = 'ogretmen' ORDER BY u.name")
     for r in rows:
         r["load"] = coach_load(int(r["user_id"]))
     return rows
@@ -1912,6 +1929,7 @@ db = SimpleNamespace(
     help_team_stats=help_team_stats,
     help_unseen_answers=help_unseen_answers,
     init_db=init_db,
+    cleanup_invalid_coaches=_cleanup_invalid_coaches,
     join_class=join_class,
     latest_pending_payment=latest_pending_payment,
     link_parent=link_parent,
@@ -2626,8 +2644,8 @@ def is_team_admin(user: Optional[Dict[str, Any]]) -> bool:
 
 
 def is_coach(user: Optional[Dict[str, Any]]) -> bool:
-    """Koç öğretmenler: Secrets [ekip] 'koclar' listesi; liste yoksa çözüm ekibi ve yöneticiler."""
-    if not user:
+    """Koç öğretmenler: yalnızca öğretmen hesapları. Secrets [ekip] 'koclar' listesi; liste yoksa çözüm ekibi ve yöneticiler."""
+    if not user or user.get("role") != "ogretmen":
         return False
     koclar = _team_emails("koclar")
     if koclar:
@@ -6699,6 +6717,7 @@ def _init_database(url_marker: str, schema_version: str) -> bool:
     # schema_version değişince (yeni tablo/sütun eklendiğinde) önbellek atlanır ve tablolar yeniden kurulur;
     # böylece GitHub'a yeni kod yüklendiğinde uygulamayı yeniden başlatmak gerekmez.
     db.init_db()
+    db.cleanup_invalid_coaches()  # öğrenci/veli hesabına açılmış koç profilleri temizlenir
     return True
 
 
@@ -8213,8 +8232,7 @@ def render_landing() -> None:
                     <p>Önce zorlandığı konular gelir; her biri için seviyesine uygun animasyonlu ders tek tıkla hazırlanır.</p></div></div>
                 <div><span class="lp-why-ico">👥</span><div><b>Öğretmene Seviye Grupları</b>
                     <p>Sınıf öğretmeni her kazanımda öğrencileri üç gruba ayrılmış görür, her gruba ayrı ders ya da video gönderir.</p></div></div>
-                {coach_card}
-            </div>
+                {coach_card}</div>
             """,
             unsafe_allow_html=True,
         )
@@ -8737,8 +8755,7 @@ with st.sidebar:
             <div style="min-width:0;flex:1;">
                 <div class="kp-user-name">{html.escape(USER["name"])}</div>
                 <div class="kp-user-role">{db.ROLE_LABELS.get(ROLE, ROLE)}{(" · " + html.escape(USER["grade"])) if USER.get("grade") else ""}</div>
-                {_streak_html}
-            </div>
+                {_streak_html}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -8967,8 +8984,7 @@ def render_week_card(stats_now: Dict[str, Any], show_sticker: bool = True) -> No
     )
     st.markdown(
         f"""
-        <div class="kp-preview">
-            {sticker_html}
+        <div class="kp-preview">{sticker_html}
             <div class="kp-preview-head">
                 <div><small>Son 7 gün</small><strong>{html.escape(str(stats_now['student_name']))}</strong></div>
                 <span class="kp-pill">{html.escape(str(stats_now['grade']))}</span>
@@ -12156,9 +12172,12 @@ elif current_page == "Koç Paneli":
             pbio = st.text_area("Kısa tanıtım (öğrenci ve veli görür)", value=(prof or {}).get("bio") or "",
                                 placeholder="Örn: 12 yıllık matematik öğretmeni, LGS hazırlıkta uzman.", max_chars=400)
             if st.form_submit_button("Kaydet", type="primary"):
-                db.save_coach_profile(cid, pb, pg, int(pcap), pact, pbio)
-                st.success("Koç profiliniz kaydedildi.")
-                st.rerun()
+                try:
+                    db.save_coach_profile(cid, pb, pg, int(pcap), pact, pbio)
+                    st.success("Koç profiliniz kaydedildi.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
 
     with t_st:
         if not prof:
