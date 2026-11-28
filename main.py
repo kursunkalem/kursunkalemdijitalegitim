@@ -609,6 +609,15 @@ def set_daily_goal(user_id: int, goal: int) -> None:
     _x("UPDATE users SET daily_goal = ? WHERE id = ?", (max(5, min(200, int(goal))), user_id))
 
 
+def update_name(user_id: int, name: str) -> None:
+    clean = re.sub(r"\s+", " ", str(name or "")).strip()
+    if len(clean) < 2:
+        raise ValueError("Ad soyad boş olamaz.")
+    if len(clean) > 80:
+        raise ValueError("Ad soyad en fazla 80 karakter olabilir.")
+    _x("UPDATE users SET name = ? WHERE id = ?", (clean, user_id))
+
+
 def update_grade(user_id: int, grade: str) -> None:
     _x("UPDATE users SET grade = ? WHERE id = ?", (grade, user_id))
 
@@ -2172,6 +2181,7 @@ db = SimpleNamespace(
     teacher_reset_student_password=teacher_reset_student_password,
     update_bank_question=update_bank_question,
     update_grade=update_grade,
+    update_name=update_name,
     user_badges=user_badges,
     verify_password=verify_password,
     week_key=week_key,
@@ -12672,6 +12682,18 @@ elif current_page == "Profilim & Rozetler":
                 f'<p class="kp-section-sub">{html.escape(USER["email"])} · {role_label(USER)}</p>',
                 unsafe_allow_html=True,
             )
+            with st.expander("Ad soyadını düzenle", icon=":material/edit:"):
+                with st.form("pf_name_form", border=False):
+                    pf_name = st.text_input("Ad soyad", value=USER["name"], max_chars=80)
+                    st.caption("Bu ad menüde, veli raporlarında ve öğretmenin listelerinde görünür.")
+                    if st.form_submit_button("Adı kaydet", type="primary"):
+                        try:
+                            db.update_name(USER["id"], pf_name)
+                            st.session_state["user"] = db.get_user(USER["id"])
+                            record_activity("Profil", "Ad soyad güncellendi")
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
             if ROLE == "ogrenci":
                 cur_grade = USER.get("grade") if USER.get("grade") in GRADE_LEVELS_2027 else GRADE_LEVELS_2027[3]
                 new_grade = st.selectbox("Sınıfın", GRADE_LEVELS_2027, index=GRADE_LEVELS_2027.index(cur_grade), key="pf_grade")
