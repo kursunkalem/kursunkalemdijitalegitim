@@ -8473,6 +8473,43 @@ def _landing_video_bytes() -> Optional[bytes]:
     return None
 
 
+def _hero_video_sound() -> None:
+    """Tanıtım filminde müzik: önce sesli oynatmayı dener; tarayıcı izin vermezse
+    ziyaretçinin sayfadaki ilk tıklamasında/dokunuşunda sesi kendiliğinden açar."""
+    import streamlit.components.v1 as components
+
+    components.html(
+        """<script>
+(function () {
+  let doc; try { doc = window.parent.document; } catch (e) { return; }
+  const find = () => doc.querySelector('.st-key-lp_hero_video video');
+  function withSound(v) {
+    v.muted = false; v.volume = 0.8;
+    return v.play();
+  }
+  function arm() {
+    const v = find();
+    if (!v) { setTimeout(arm, 300); return; }
+    if (v.dataset.kkSound === "1") return;
+    v.dataset.kkSound = "1";
+    withSound(v).catch(function () {
+      // Tarayıcı sesli başlatmaya izin vermedi: sessiz oynat, ilk etkileşimde sesi aç
+      v.muted = true; v.play().catch(function () {});
+      const events = ["pointerdown", "touchstart", "keydown"];
+      const on = function () {
+        events.forEach(function (ev) { doc.removeEventListener(ev, on, true); });
+        const vv = find(); if (vv) withSound(vv).catch(function () {});
+      };
+      events.forEach(function (ev) { doc.addEventListener(ev, on, true); });
+    });
+  }
+  arm();
+})();
+</script>""",
+        height=0,
+    )
+
+
 def _tl_para(n: Any) -> str:
     """1990 -> '1.990'"""
     return f"{int(n):,}".replace(",", ".")
@@ -8604,8 +8641,7 @@ def render_landing() -> None:
                     st.video(hero_video, format="video/mp4", autoplay=True, muted=True, loop=True)
                 except TypeError:  # eski Streamlit: otomatik oynatma seçenekleri yok
                     st.video(hero_video, format="video/mp4")
-            st.markdown('<div class="lp lp-video-note">🔊 Müzikli izlemek için videodaki ses simgesine dokunun.</div>',
-                        unsafe_allow_html=True)
+            _hero_video_sound()
         else:
             st.markdown(_lp_app_window(), unsafe_allow_html=True)
 
