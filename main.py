@@ -3812,6 +3812,8 @@ HIDE_CHROME_CSS = """
 [data-testid="stToolbar"], [data-testid="stToolbarActions"], [data-testid="stMainMenu"], #MainMenu,
 [data-testid="stAppDeployButton"], .stAppDeployButton, [data-testid="stDecoration"],
 [data-testid="stStatusWidget"], footer { display: none !important; visibility: hidden !important; }
+/* Menü gizlenince boş kalan üst bant görünmez olsun (kenar çubuğu açma düğmesi çalışmaya devam eder) */
+[data-testid="stHeader"] { background: transparent !important; border-bottom: 0 !important; box-shadow: none !important; }
 """
 
 css_to_inject = REFINED_OFFICE_CSS + ("\n" + FUN_THEME_CSS if FUN_ACTIVE else ("\n" + PRO_INNER_CSS if _theme_user else ""))
@@ -6130,6 +6132,20 @@ LANDING_CSS = """
 @media (prefers-reduced-motion: reduce) {
     .lp-brand-text { animation: none; clip-path: none; } .lp-brand-pencil { display: none; }
 }
+
+/* ---- v3 düzeltmeleri ---- */
+/* Açılış sayfasında Streamlit üst bandı tamamen kalkar (menü zaten gizli, kenar çubuğu yok) */
+[data-testid="stHeader"] { display: none !important; }
+.block-container { padding-top: 1.4rem !important; }
+.lp-hero-title, .lp-hero-title * { color: #0F172A !important; }
+.lp-hero-title .lp-hl, .lp-hero-title .lp-hl * { color: #1D4ED8 !important; font-style: normal; }
+/* Ürün penceresindeki tabloya Streamlit'in tablo çerçeveleri gelmesin */
+.lp-tbl, .lp-tbl tr, .lp-tbl th, .lp-tbl td { border: 0 !important; background: transparent !important; }
+.lp-tbl th { border-bottom: 1px solid #EEF2F7 !important; }
+.lp-tbl td { border-bottom: 1px solid #F8FAFC !important; }
+.lp-kpi small { display: block; line-height: 1.3; margin-top: 0.15rem; }
+.lp-kpi b { line-height: 1.2; }
+.st-key-lp_nav_login button p, .st-key-lp_nav_trial button p { font-size: 0.92rem; }
 """
 
 LP_PENCIL_SVG = (
@@ -6309,7 +6325,7 @@ def render_landing() -> None:
             """
             <div class="lp">
                 <span class="lp-eyebrow">Yapay Zekâ Destekli Eğitim Platformu</span>
-                <h1 class="lp-hero-title">Soru Hazırlayın, Ödev Verin, <span>Veliye Rapor Gönderin.</span></h1>
+                <h1 class="lp-hero-title">Soru Hazırlayın, Ödev Verin, <em class="lp-hl">Veliye Rapor Gönderin.</em></h1>
                 <p class="lp-lead">
                     Yapay zekâ kazanıma uygun soruları taslak olarak hazırlar; siz kontrol edip onaylarsınız.
                     Sonuçlar kazanım bazında raporlanır, veliler haftalık özeti sizin imzanızla alır.
@@ -6320,9 +6336,9 @@ def render_landing() -> None:
         )
         if LANDING_STATS:
             st.markdown(landing_stats_html(), unsafe_allow_html=True)
-        b1, b2, _sp = st.columns([1.2, 1.1, 0.4])
+        b1, b2, _sp = st.columns([1.1, 1.1, 0.5])
         with b1:
-            if st.button("Öğretmen olarak ücretsiz dene", key="landing_teacher", type="primary", width="stretch"):
+            if st.button("Ücretsiz deneyin", key="landing_teacher", type="primary", width="stretch"):
                 _start_teacher_trial()
         with b2:
             if demo_link:
