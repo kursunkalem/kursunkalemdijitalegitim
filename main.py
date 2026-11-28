@@ -3915,10 +3915,11 @@ SPLASH_HTML = """
     animation: kpSplashMark 0.45s ease-out 1.4s forwards;
 }}
 .kp-splash-sub {{
-    font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 700; letter-spacing: 0.08em;
-    color: #1D4ED8; font-size: clamp(1.05rem, 2.6vw, 1.35rem); margin-top: 0.35rem;
-    opacity: 0; transform: translateY(8px);
-    animation: kpSplashSub 0.45s ease-out 1.65s forwards;
+    /* "Dijital Okul": başlığın ~%70'i boyutunda, aynı yazı tipinde; başlıktan sonra o da yazılır */
+    font-family: 'Baloo 2', 'Plus Jakarta Sans', sans-serif; font-weight: 800; letter-spacing: 0.01em;
+    color: #1D4ED8; font-size: clamp(1.9rem, 5.8vw, 3.3rem); line-height: 1.05; white-space: nowrap; margin-top: 0.15rem;
+    clip-path: inset(-15% 100% -15% 0);
+    animation: kpSplashWrite 0.6s cubic-bezier(0.45, 0, 0.25, 1) 1.6s forwards;
 }}
 @keyframes kpSplashPop {{ from {{ transform: scale(0.3) rotate(-18deg); opacity: 0; }} to {{ transform: scale(1) rotate(0); opacity: 1; }} }}
 @keyframes kpSplashWrite {{ to {{ clip-path: inset(-10% 0 -10% 0); }} }}
