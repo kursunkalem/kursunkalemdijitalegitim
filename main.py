@@ -8966,6 +8966,145 @@ def _lp_star_board() -> str:
     """
 
 
+# ------------------------------------------------------------------------------
+# Konuşan Kalem: her sayfanın sağ altında duran, yapay zekâ destekli yardım asistanı
+# ------------------------------------------------------------------------------
+HELPER_NAME = "Kalem"
+HELPER_LIMIT_GUEST = 8      # giriş yapmamış ziyaretçi: oturum başına mesaj
+HELPER_LIMIT_USER = 30      # giriş yapmış kullanıcı: oturum başına mesaj
+HELPER_SUGGESTIONS = {
+    None: ["Bu platform ne işe yarıyor?", "Ücretli mi?", "Veli olarak ne görürüm?"],
+    "ogretmen": ["Nasıl ödev veririm?", "Animasyonlu ders nasıl hazırlanır?", "Koçluk nasıl çalışıyor?"],
+    "ogrenci": ["Bugün ne çalışayım?", "Seviyemi nasıl öğrenirim?", "Haftanın Yıldızı nasıl olunur?"],
+    "veli": ["Çocuğumun hesabını nasıl bağlarım?", "Haftalık özette neler var?", "Koç öğretmen nedir?"],
+}
+
+
+def _helper_system(role: Optional[str], page: str, name: str) -> str:
+    faq = "\n".join(f"- {q} {a}" for q, a in LANDING_FAQ)
+    pages = ", ".join(ROLE_PAGES.get(role, [])) if role else "(giriş yapılmamış; tanıtım sayfası)"
+    who = ROLE_LABELS.get(role, "ziyaretçi") if role else "ziyaretçi"
+    return f"""Sen "{HELPER_NAME}"sın: Kurşun Kalem Dijital Okul'un neşeli, gülen kurşun kalem maskotu ve yardım asistanı.
+Konuştuğun kişi: {who}{f' ({name})' if name else ''}. Şu an bulunduğu sayfa: {page}.
+Bu kişinin menüsündeki sayfalar: {pages}.
+
+Platform hakkında bildiklerin (yalnızca bunlara ve aşağıdaki özelliklere dayan, olmayan özellik uydurma):
+{faq}
+- Öğretmen: Soru & Redaksiyon Fabrikası'nda yapay zekâya taslak soru hazırlatır, onaylar; Sınıflarım'da sınıf açar, ödev verir,
+  seviye gruplarına içerik gönderir, Haftanın Yıldızları panosunu sınıfla paylaşabilir. Animasyonlu Ders'te ders hazırlatıp paylaşır.
+- Koç öğretmen: Koç Paneli'nden kendisine atanan öğrencileri haftalık takip eder ve not yazar. Her pazartesi "Haftanın Koçu" seçilir.
+- Öğrenci: ödevleri Öğrenci Portalı'nda çözer, Fotoğrafla Çöz ile soru fotoğrafı yükler, Öğretmene Sor ile gerçek öğretmene sorar,
+  Seviyem'de konu seviyesini görür, her gün çalışarak seri yapar ve rozet kazanır; 7 gün üst üste çalışan Haftanın Yıldızı olur.
+- Veli: Veli Takip Paneli'nde çocuğunun çalışmasını, seviyelerini ve koç notlarını görür.
+- Destek e-postası: {SUPPORT_EMAIL}
+
+Kurallar:
+- Her zaman Türkçe, sıcak, samimi ve kısa yaz (en fazla 5-6 cümle ya da kısa bir madde listesi). Ara sıra tek bir emoji kullanabilirsin.
+- Kullanıcıyı ilgili sayfaya yönlendir ("Soldaki menüden Sınıflarım'a gir" gibi). Bilmediğin bir şeyi uydurma; emin değilsen destek e-postasını öner.
+- Fiyat, tarih ya da rakam uydurma; yalnızca yukarıdaki bilgileri kullan.
+- Öğrenci ders sorusu sorarsa cevabı doğrudan verme: ipucu ver, adım adım düşündür, konuyu kısaca anlat. Ödev ve sınav sorularını çözüp verme.
+- Öğrencilerin çoğu çocuk: yaşına uygun konuş, kişisel bilgi (adres, telefon, şifre) isteme ve paylaşmasını da isteme.
+- Şifre veya hesap bilgisi istenirse: asla sorma, "Şifremi unuttum" bağlantısını öner.
+- Kullanıcı üzgün, korkmuş ya da kendine zarar verme düşüncesinden söz ederse: nazikçe dinle, güvendiği bir yetişkinle
+  (öğretmeni, ailesi, okul rehber öğretmeni) konuşmasını öner; acil durumda 112'yi aramasını söyle.
+- Platformla ya da dersle ilgisi olmayan, uygunsuz isteklere kibarca girme ve konuyu derslere/platforma getir.
+- Yapay zekâ olduğunu sorarlarsa dürüstçe söyle: "Ben yapay zekâ destekli bir asistanım, hata yapabilirim."
+"""
+
+
+def _helper_reply(question: str, history: List[Dict[str, str]], role: Optional[str], page: str, name: str) -> str:
+    convo = "\n".join(f"{'Kullanıcı' if m['role'] == 'user' else HELPER_NAME}: {m['text']}" for m in history[-8:])
+    prompt = (f"Önceki konuşma:\n{convo}\n\n" if convo else "") + f"Kullanıcının yeni mesajı: {question}\n\n{HELPER_NAME} olarak cevap ver:"
+    return call_gemini_text(prompt, _helper_system(role, page, name))
+
+
+HELPER_CSS = """
+.st-key-kk_helper { position: fixed !important; right: 22px; bottom: 22px; z-index: 999990; width: auto !important; }
+.st-key-kk_helper [data-testid="stPopover"] > div > button, .st-key-kk_helper [data-testid="stPopoverButton"] {
+    position: relative; min-height: 62px !important; padding: 0.55rem 1.1rem 0.55rem 74px !important; border-radius: 999px !important;
+    background: #FFFFFF !important; color: #0F172A !important; border: 2px solid #0F172A !important;
+    box-shadow: 0 14px 30px -10px rgba(15, 23, 42, 0.45) !important; font-weight: 700 !important;
+    animation: kkHelperIn .6s cubic-bezier(.2,.8,.2,1) 1.2s both; }
+.st-key-kk_helper [data-testid="stPopover"] > div > button::before, .st-key-kk_helper [data-testid="stPopoverButton"]::before {
+    content: ""; position: absolute; left: -6px; top: 50%; width: 70px; height: 70px; transform: translateY(-50%);
+    background: url("__LOGO__") center / contain no-repeat; animation: kkHelperWave 2.6s ease-in-out 2s infinite; }
+.st-key-kk_helper [data-testid="stPopover"] > div > button p, .st-key-kk_helper [data-testid="stPopoverButton"] p { font-size: 1rem !important; }
+.st-key-kk_helper [data-testid="stPopover"] > div > button:hover, .st-key-kk_helper [data-testid="stPopoverButton"]:hover {
+    border-color: #1D4ED8 !important; color: #1D4ED8 !important; transform: translateY(-2px); }
+@keyframes kkHelperIn { from { opacity: 0; transform: translateY(30px) scale(.9); } to { opacity: 1; transform: none; } }
+@keyframes kkHelperWave { 0%, 70%, 100% { transform: translateY(-50%) rotate(0); } 78% { transform: translateY(-50%) rotate(-10deg); }
+    86% { transform: translateY(-50%) rotate(8deg); } 94% { transform: translateY(-50%) rotate(-4deg); } }
+[data-testid="stPopoverBody"]:has(.kk-helper-head) { width: min(400px, 92vw) !important; max-height: 72vh; }
+.kk-helper-head { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.4rem; }
+.kk-helper-head img { width: 46px; height: 46px; }
+.kk-helper-head b { display: block; font-size: 1.05rem; color: #0F172A; } .kk-helper-head span { font-size: 0.82rem; color: #64748B; }
+.kk-helper-note { font-size: 0.72rem; color: #94A3B8; margin-top: 0.3rem; }
+@media (max-width: 640px) {
+  .st-key-kk_helper { right: 12px; bottom: 12px; }
+  .st-key-kk_helper [data-testid="stPopover"] > div > button, .st-key-kk_helper [data-testid="stPopoverButton"] {
+      min-height: 56px !important; padding-left: 64px !important; }
+  .st-key-kk_helper [data-testid="stPopover"] > div > button::before, .st-key-kk_helper [data-testid="stPopoverButton"]::before { width: 60px; height: 60px; }
+}
+"""
+
+
+def render_pencil_helper(user: Optional[Dict[str, Any]], page: str) -> None:
+    """Sağ altta 'Yardım mı lazım?' diyen gülen kalem; tıklanınca yapay zekâ ile sohbet açılır."""
+    role = (user or {}).get("role")
+    name = str((user or {}).get("name") or "").split(" ")[0]
+    limit = HELPER_LIMIT_USER if user else HELPER_LIMIT_GUEST
+    msgs: List[Dict[str, str]] = st.session_state.setdefault("kk_helper_msgs", [])
+    used = int(st.session_state.get("kk_helper_used", 0))
+    st.markdown(f"<style>{HELPER_CSS.replace('__LOGO__', LOGO_DATA_URI)}</style>", unsafe_allow_html=True)
+    avatar = LOGO_PNG_BYTES or "✏️"
+    with st.container(key="kk_helper"):
+        with st.popover("Yardım mı lazım?"):
+            greet = f"Merhaba{' ' + html.escape(name) if name else ''}! Ben {HELPER_NAME} ✏️"
+            st.markdown(f'<div class="kk-helper-head"><img src="{LOGO_DATA_URI}" alt=""/><div><b>{greet}</b>'
+                        f'<span>Platformla ya da derslerinle ilgili ne sorarsan yardım ederim.</span></div></div>',
+                        unsafe_allow_html=True)
+            pending = None
+            if not msgs:
+                for i, sug in enumerate(HELPER_SUGGESTIONS.get(role, HELPER_SUGGESTIONS[None])):
+                    if st.button(sug, key=f"kk_sug_{i}", width="stretch"):
+                        pending = sug
+            chat_box = st.container()  # sohbet formun üstünde görünür; içi aşağıda, cevap geldikten sonra doldurulur
+            with st.form("kk_helper_form", clear_on_submit=True, border=False):
+                c_in, c_go = st.columns([5, 1.3], vertical_alignment="bottom")
+                typed = c_in.text_input("Mesajın", placeholder="Bir şey sor…", label_visibility="collapsed", max_chars=500)
+                sent = c_go.form_submit_button("Sor", type="primary", width="stretch")
+            if sent and typed.strip():
+                pending = typed.strip()
+            if pending:
+                if used >= limit:
+                    msgs.append({"role": "user", "text": pending})
+                    msgs.append({"role": "assistant", "text": "Bugünlük çok konuştuk 😊 Biraz sonra yeniden yazabilirsin. "
+                                 f"Acil bir sorunda {SUPPORT_EMAIL} adresine yazabilirsin."
+                                 + ("" if user else " Ücretsiz hesap açarsan daha çok sohbet edebiliriz.")})
+                else:
+                    history = list(msgs)
+                    msgs.append({"role": "user", "text": pending})
+                    with st.spinner(f"{HELPER_NAME} düşünüyor…"):
+                        try:
+                            answer = _helper_reply(pending, history, role, page, name)
+                            st.session_state["kk_helper_used"] = used + 1
+                        except Exception:
+                            answer = f"Şu an bağlanamadım, birazdan tekrar dener misin? Acilse {SUPPORT_EMAIL} adresine yazabilirsin."
+                    msgs.append({"role": "assistant", "text": answer})
+                st.session_state["kk_helper_msgs"] = msgs = msgs[-30:]
+            with chat_box:
+                for m in msgs[-12:]:
+                    with st.chat_message("user" if m["role"] == "user" else "assistant",
+                                         avatar=None if m["role"] == "user" else avatar):
+                        st.markdown(m["text"])
+            if msgs:
+                if st.button("Sohbeti temizle", key="kk_helper_clear", type="tertiary"):
+                    st.session_state["kk_helper_msgs"] = []
+                    st.rerun()
+            st.markdown('<div class="kk-helper-note">Kalem yapay zekâ destekli bir asistandır, hata yapabilir. '
+                        "Kişisel bilgilerini (şifre, adres, telefon) paylaşma.</div>", unsafe_allow_html=True)
+
+
 def render_landing() -> None:
     st.markdown(
         '<style>[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none;}'
@@ -9500,6 +9639,7 @@ if not current_user():
             st.rerun()
 if not current_user():
     render_landing()
+    render_pencil_helper(None, "Tanıtım sayfası")
     st.stop()
 apply_pending_cookie()
 
@@ -9834,6 +9974,7 @@ st.markdown(
 current_page = st.session_state.active_page
 if current_page != "Ana Sayfa":
     render_page_strip(current_page)
+render_pencil_helper(USER, current_page)
 
 TR_DAYS = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
 
