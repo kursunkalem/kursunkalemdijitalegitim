@@ -7551,6 +7551,10 @@ LANDING_CSS = """
 .lp-parent-note { margin-top: 1rem; font-size: 0.86rem; color: #475569; background: #F8FAFC; border: 1px solid #EEF2F7; border-radius: 12px; padding: 0.8rem 1rem; text-align: left; }
 @media (max-width: 900px) { .lp-parent { grid-template-columns: 1fr; } }
 
+/* Tanıtım filmi (üst bölüm) */
+.st-key-lp_hero_video video { border-radius: 16px; border: 1px solid #E2E8F0; box-shadow: 0 18px 40px rgba(15, 23, 42, 0.12); background: #FFFDF6; }
+.lp-video-note { text-align: center; color: #64748B; font-size: 0.82rem; margin-top: 0.4rem; }
+
 /* Animasyonlu ders tanıtımı */
 .lp-new { display: inline-block; font-size: 0.66rem; font-weight: 800; letter-spacing: 0.04em; color: #FFFFFF; background: #DC2626;
     border-radius: 999px; padding: 0.08rem 0.45rem; vertical-align: middle; margin-left: 0.15rem; }
@@ -8452,6 +8456,19 @@ def stars_board_html(rows: List[Dict[str, Any]], use_short: bool, me_id: Optiona
     return STARS_CSS + f'<div class="kp-stars">{"".join(out)}</div>'
 
 
+# Tanıtım filmi: depoda media/kursun_kalem_biz_kimiz.mp4 olarak durur; dosya yoksa örnek ekran gösterilir
+LANDING_VIDEO_PATH = Path(__file__).resolve().parent / "media" / "kursun_kalem_biz_kimiz.mp4"
+
+
+@st.cache_resource(show_spinner=False)
+def _landing_video_bytes() -> Optional[bytes]:
+    """Video bir kez okunur ve bellekte tutulur (her ziyaretçide diskten okunmaz)."""
+    try:
+        return LANDING_VIDEO_PATH.read_bytes()
+    except OSError:
+        return None
+
+
 def _tl_para(n: Any) -> str:
     """1990 -> '1.990'"""
     return f"{int(n):,}".replace(",", ".")
@@ -8575,7 +8592,18 @@ def render_landing() -> None:
             unsafe_allow_html=True,
         )
     with hero_r:
-        st.markdown(_lp_app_window(), unsafe_allow_html=True)
+        hero_video = _landing_video_bytes()
+        if hero_video:
+            # Tarayıcılar sesli videoyu kendiliğinden oynatmaz: sessiz ve döngüde başlar, ziyaretçi sesi açabilir
+            with st.container(key="lp_hero_video"):
+                try:
+                    st.video(hero_video, format="video/mp4", autoplay=True, muted=True, loop=True)
+                except TypeError:  # eski Streamlit: otomatik oynatma seçenekleri yok
+                    st.video(hero_video, format="video/mp4")
+            st.markdown('<div class="lp lp-video-note">🔊 Müzikli izlemek için videodaki ses simgesine dokunun.</div>',
+                        unsafe_allow_html=True)
+        else:
+            st.markdown(_lp_app_window(), unsafe_allow_html=True)
 
     # ---------- Yeni: Animasyonlu ders (canlı demo) ----------
     st.markdown(
