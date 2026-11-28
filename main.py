@@ -8456,17 +8456,21 @@ def stars_board_html(rows: List[Dict[str, Any]], use_short: bool, me_id: Optiona
     return STARS_CSS + f'<div class="kp-stars">{"".join(out)}</div>'
 
 
-# Tanıtım filmi: depoda media/kursun_kalem_biz_kimiz.mp4 olarak durur; dosya yoksa örnek ekran gösterilir
-LANDING_VIDEO_PATH = Path(__file__).resolve().parent / "media" / "kursun_kalem_biz_kimiz.mp4"
+# Tanıtım filmi: depoda media/ klasöründe ya da ana dizinde durabilir; hiçbiri yoksa örnek ekran gösterilir
+_APP_DIR = Path(__file__).resolve().parent
+LANDING_VIDEO_CANDIDATES = [_APP_DIR / "media" / "kursun_kalem_biz_kimiz.mp4", _APP_DIR / "kursun_kalem_biz_kimiz.mp4"]
 
 
 @st.cache_resource(show_spinner=False)
 def _landing_video_bytes() -> Optional[bytes]:
     """Video bir kez okunur ve bellekte tutulur (her ziyaretçide diskten okunmaz)."""
-    try:
-        return LANDING_VIDEO_PATH.read_bytes()
-    except OSError:
-        return None
+    for path in LANDING_VIDEO_CANDIDATES:
+        try:
+            if path.is_file() and path.stat().st_size > 100_000:
+                return path.read_bytes()
+        except OSError:
+            continue
+    return None
 
 
 def _tl_para(n: Any) -> str:
