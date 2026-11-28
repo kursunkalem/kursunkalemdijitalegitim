@@ -301,6 +301,14 @@ CREATE TABLE IF NOT EXISTS class_lessons (
     shared_at TEXT NOT NULL,
     PRIMARY KEY (class_id, kind, item_id)
 );
+CREATE TABLE IF NOT EXISTS coach_week_winners (
+    week TEXT PRIMARY KEY,
+    coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    active_days INTEGER NOT NULL,
+    weekly_solved INTEGER NOT NULL,
+    decided_at TEXT NOT NULL
+);
 """
 
 
@@ -312,7 +320,8 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
            "class_members", "assignments", "submissions", "payments", "report_log",
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
            "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
-           "topic_levels", "level_history", "remember_tokens", "student_items", "coach_profiles", "coach_assignments", "coach_notes"]
+           "topic_levels", "level_history", "remember_tokens", "student_items", "coach_profiles", "coach_assignments", "coach_notes",
+           "coach_week_winners"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -1205,6 +1214,60 @@ def coach_notes_for_student(student_id: int, limit: int = 12) -> List[Dict[str, 
               "WHERE n.student_id = ? ORDER BY n.week DESC, n.id DESC LIMIT ?", (student_id, limit))
 
 
+def _winner_row(week: str) -> Optional[Dict[str, Any]]:
+    return _q("SELECT w.*, c.name AS coach_name, s.name AS student_name FROM coach_week_winners w "
+              "JOIN users c ON c.id = w.coach_id JOIN users s ON s.id = w.student_id WHERE w.week = ?", (week,), one=True)
+
+
+def coach_of_week(today: Optional[date] = None) -> Optional[Dict[str, Any]]:
+    """Haftanın Koçu: geçen hafta (pazartesi–pazar) platformda en iyi derece yapan koçluk öğrencisinin koçu.
+    Derece, Haftanın Yıldızları ile aynı ölçüye göre: çalışılan gün > çözülen soru. Sonuç bir kez yazılır, hafta boyunca sabit kalır."""
+    today = today or date.today()
+    start = today - timedelta(days=today.weekday() + 7)
+    end = start + timedelta(days=6)
+    week = week_key(start)
+    row = _winner_row(week)
+    if row:
+        return row
+    assigns = _q(
+        "SELECT a.student_id, a.coach_id, a.started_at FROM coach_assignments a JOIN users c ON c.id = a.coach_id "
+        "JOIN users s ON s.id = a.student_id WHERE c.role = 'ogretmen' AND s.role = 'ogrenci' AND s.email NOT LIKE ? "
+        "AND a.started_at <= ? AND a.ends_at >= ?",
+        ("%" + DELETED_EMAIL_DOMAIN, end.isoformat() + "T23:59:59", start.isoformat()),
+    )
+    if not assigns:
+        return None
+    coach_of: Dict[int, Tuple[str, int]] = {}
+    for a in assigns:  # haftada koç değiştiyse en son atanan koç sayılır
+        sid = int(a["student_id"])
+        if sid not in coach_of or str(a["started_at"]) > coach_of[sid][0]:
+            coach_of[sid] = (str(a["started_at"]), int(a["coach_id"]))
+    ids = list(coach_of)
+    marks = ",".join("?" for _ in ids)
+    act = _q(f"SELECT user_id, day, solved FROM activity_days WHERE user_id IN ({marks}) AND day >= ? AND day <= ?",
+             tuple(ids) + (start.isoformat(), end.isoformat()))
+    score: Dict[int, List[Any]] = {}
+    for a in act:
+        n = int(a["solved"] or 0)
+        if n <= 0:
+            continue
+        sc = score.setdefault(int(a["user_id"]), [set(), 0])
+        sc[0].add(str(a["day"])[:10])
+        sc[1] += n
+    if not score:
+        return None
+    best = min(score, key=lambda sid: (-len(score[sid][0]), -score[sid][1], sid))
+    _x("INSERT INTO coach_week_winners (week, coach_id, student_id, active_days, weekly_solved, decided_at) "
+       "VALUES (?,?,?,?,?,?) ON CONFLICT(week) DO NOTHING",
+       (week, coach_of[best][1], best, len(score[best][0]), score[best][1], _now()))
+    return _winner_row(week)
+
+
+def recent_coach_winners(limit: int = 8) -> List[Dict[str, Any]]:
+    return _q("SELECT w.*, c.name AS coach_name, s.name AS student_name FROM coach_week_winners w "
+              "JOIN users c ON c.id = w.coach_id JOIN users s ON s.id = w.student_id ORDER BY w.week DESC LIMIT ?", (limit,))
+
+
 def coach_overview() -> List[Dict[str, Any]]:
     rows = _q("SELECT p.*, u.name, u.email FROM coach_profiles p JOIN users u ON u.id = p.user_id "
               "WHERE u.role = 'ogretmen' ORDER BY u.name")
@@ -1304,6 +1367,10 @@ def teacher_badge_status(teacher_id: int, today: Optional[date] = None) -> Dict[
     lv_rows = _q("SELECT DISTINCT group_level FROM student_items WHERE from_id = ? AND group_level IS NOT NULL", (teacher_id,))
     n_lv = len(lv_rows)
     out["t_seviye"] = {"earned": n_lv >= 2, "progress": f"{min(n_lv, 2)} / 2 seviye grubu"}
+
+    wins = _q("SELECT COUNT(*) AS n FROM coach_week_winners WHERE coach_id = ?", (teacher_id,), one=True)
+    n_wins = int(wins["n"]) if wins else 0
+    out["t_haftanin_kocu"] = {"earned": n_wins >= 1, "progress": f"{n_wins} kez Haftanın Koçu" if n_wins else "Henüz yok"}
     return out
 
 
@@ -1396,7 +1463,7 @@ def delete_account(user_id: int, by_admin_id: int) -> str:
                        ("level_history", "user_id"), ("student_items", "student_id"), ("student_items", "from_id"),
                        ("coach_profiles", "user_id"), ("coach_assignments", "student_id"), ("coach_notes", "student_id"),
                        ("coach_notes", "coach_id"), ("classes", "teacher_id"), ("bank_questions", "teacher_id"),
-                       ("remember_tokens", "user_id")):
+                       ("remember_tokens", "user_id"), ("coach_week_winners", "coach_id"), ("coach_week_winners", "student_id")):
         _x(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
     _x("UPDATE users SET name = ?, email = ?, pw_hash = ?, grade = NULL, link_code = NULL, parent_of = NULL WHERE id = ?",
        ("Silinmiş kullanıcı", f"silindi-{user_id}{DELETED_EMAIL_DOMAIN}", "silindi$" + secrets.token_hex(16), user_id))
@@ -2168,6 +2235,8 @@ db = SimpleNamespace(
     save_coach_note=save_coach_note,
     coach_notes_for_student=coach_notes_for_student,
     coach_overview=coach_overview,
+    coach_of_week=coach_of_week,
+    recent_coach_winners=recent_coach_winners,
     save_lesson=save_lesson,
     get_lesson=get_lesson,
     owner_lessons=owner_lessons,
@@ -2313,8 +2382,9 @@ TEACHER_BADGES: Dict[str, Tuple[str, str, str]] = {
     "t_zamaninda_koc": ("Zamanında Koç", "4 hafta üst üste tüm koçluk öğrencilerine not yaz", "#7C3AED"),
     "t_gelisim": ("Gelişim Rozeti", "Koçluk öğrencin bir konuda bir üst seviyeye çıksın", "#16A34A"),
     "t_seviye": ("Seviyeye Göre Öğreten", "Bir kazanımda iki farklı seviye grubuna ayrı içerik gönder", "#DB2777"),
+    "t_haftanin_kocu": ("Haftanın Koçu", "Koçluk öğrencin haftayı platformun zirvesinde bitirsin", "#EA580C"),
 }
-COACH_BADGE_CODES = ("t_zamaninda_koc", "t_gelisim")
+COACH_BADGE_CODES = ("t_zamaninda_koc", "t_gelisim", "t_haftanin_kocu")
 
 # Her rozetin kendi simgesi (24x24 alan, beyaz çizim; {c} rozetin rengi)
 BADGE_GLYPHS: Dict[str, str] = {
@@ -2337,6 +2407,11 @@ BADGE_GLYPHS: Dict[str, str] = {
     # Seviyeye Göre Öğreten: üç basamak
     "t_seviye": '<path d="M3.5 20h5v-5h5v-5h5V5h2" stroke="#FFF" stroke-width="2.4" fill="none" stroke-linejoin="round" stroke-linecap="round"/>'
                 '<circle cx="6" cy="11.5" r="1.7" fill="#FFF"/>',
+    # Haftanın Koçu: yıldızlı kupa
+    "t_haftanin_kocu": '<path d="M7.5 3.8h9v5.4a4.5 4.5 0 0 1-9 0z" fill="#FFF"/>'
+                       '<path d="M7.5 5.8H4.9a2.7 2.7 0 0 0 3 3.8M16.5 5.8h2.6a2.7 2.7 0 0 1-3 3.8" stroke="#FFF" stroke-width="1.8" fill="none" stroke-linecap="round"/>'
+                       '<path d="M12 13.8v3.4M8.4 20.2h7.2" stroke="#FFF" stroke-width="2.3" stroke-linecap="round"/>'
+                       '<path d="M12 5.4l.95 1.9 2.1.3-1.5 1.45.35 2.1L12 10.15l-1.9 1 .35-2.1-1.5-1.45 2.1-.3z" fill="{c}"/>',
     # İlk Adım: bayrak
     "ilk_deneme": '<path d="M7.5 20.5V3.8" stroke="#FFF" stroke-width="2" stroke-linecap="round"/>'
                   '<path d="M7.5 4.5h10.2l-2.6 3.7 2.6 3.8H7.5z" fill="#FFF"/>',
@@ -4477,6 +4552,15 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
 
 /* Rozetler */
 .kp-badge-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 0.7rem; }
+.kp-cow { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.2rem; border-radius: 18px; border: 1px solid #FED7AA;
+    background: linear-gradient(90deg, #FFF7ED, #FEFCE8); }
+.kp-cow svg { flex: 0 0 54px; border-radius: 50%; box-shadow: 0 0 0 5px rgba(234, 88, 12, 0.16), 0 10px 22px -8px #EA580C; }
+.kp-cow small { display: block; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; color: #C2410C; }
+.kp-cow b { display: block; font-size: 1.15rem; color: #0F172A; margin: 0.1rem 0; }
+.kp-cow span { display: block; font-size: 0.88rem; color: #475569; line-height: 1.45; }
+.kp-cow strong { color: #C2410C; }
+.kp-cow.mine { border-color: #F59E0B; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
+.kp-cow.empty b { font-size: 1rem; }
 .kp-badge { text-align: center; padding: 0.8rem 0.5rem; border-radius: 14px; border: 1px solid #E2E8F0; background: #FFFFFF; }
 .kp-badge-off { opacity: 0.75; }
 .kp-badge-off .kp-badge-name { color: #64748B; }
@@ -5694,6 +5778,21 @@ def render_teacher_badges(teacher_id: int, compact: bool = False) -> None:
             f'<div class="kp-badge-name">{html.escape(name)}</div><div class="kp-badge-sub">{html.escape(sub)}</div></div>'
         )
     st.markdown(f'<div class="kp-badge-grid">{"".join(cells)}</div>', unsafe_allow_html=True)
+
+
+def coach_of_week_html(w: Optional[Dict[str, Any]], public: bool = False, me: Optional[int] = None) -> str:
+    """Haftanın Koçu kartı. public=True: tanıtım sayfası (öğrencinin adı yazılmaz, koçun soyadı kısaltılır)."""
+    cup = gamify.badge_icon("t_haftanin_kocu", "#EA580C", 54)
+    if not w:
+        return (f'<div class="kp-cow empty">{cup}<div><small>HAFTANIN KOÇU</small><b>Her pazartesi açıklanır</b>'
+                f'<span>Geçen haftayı platformda zirvede bitiren koçluk öğrencisinin koçu, bir hafta boyunca bu unvanı taşır.</span></div></div>')
+    coach = short_student_name(w["coach_name"]) if public else w["coach_name"]
+    who = "Koçluk öğrencisi" if public else f'Öğrencisi {html.escape(short_student_name(w["student_name"]))}'
+    mine = me is not None and int(w["coach_id"]) == int(me)
+    title = "Tebrikler, Haftanın Koçu sizsiniz!" if mine else html.escape(coach)
+    return (f'<div class="kp-cow{" mine" if mine else ""}">{cup}<div><small>HAFTANIN KOÇU · {html.escape(week_label(w["week"]))}</small>'
+            f'<b>{title}</b><span>{who} haftayı <strong>{int(w["active_days"])}/7 gün</strong> çalışıp '
+            f'<strong>{int(w["weekly_solved"])} soru</strong> çözerek zirvede bitirdi.</span></div></div>')
 
 
 def coach_badges_html(coach_id: int) -> str:
@@ -7864,12 +7963,39 @@ LANDING_CSS = """
 .lp-me-chip svg { width: 58%; height: 58%; } .lp-me-chip.off { opacity: 0.55; }
 .lp-me-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; border-top: 1px solid #F1F5F9; padding-top: 0.8rem; }
 .lp-me-stats b { display: block; font-size: 1.15rem; color: #0F172A; } .lp-me-stats small { color: #64748B; font-size: 0.72rem; }
-.lp-tbadges { margin-top: 1.8rem; border: 1px solid #E2E8F0; border-radius: 16px; padding: 1.1rem 1.3rem; background: #F8FAFC; }
-.lp-tb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.8rem; margin-bottom: 0.8rem; }
-.lp-tb-head b { font-size: 1.02rem; color: #0F172A; } .lp-tb-head span { color: #64748B; font-size: 0.86rem; }
-.lp-tb-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.7rem 1rem; }
-.lp-tb { display: flex; align-items: center; gap: 0.6rem; } .lp-tb svg { flex: 0 0 34px; display: block; }
-.lp-tb b { display: block; font-size: 0.88rem; color: #0F172A; } .lp-tb span { display: block; font-size: 0.76rem; color: #64748B; line-height: 1.35; }
+.lp-tbadges { position: relative; overflow: hidden; margin-top: 2.2rem; border-radius: 22px; padding: 1.8rem 1.8rem 1.9rem;
+    background: radial-gradient(circle at 88% -10%, rgba(250, 204, 21, 0.28), rgba(250, 204, 21, 0) 42%),
+                linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
+    box-shadow: 0 24px 48px -24px rgba(30, 58, 138, 0.55); }
+.lp-tbadges::after { content: ""; position: absolute; right: -60px; bottom: -80px; width: 260px; height: 260px; border-radius: 50%;
+    border: 36px solid rgba(255, 255, 255, 0.04); pointer-events: none; }
+.lp-tb-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.6rem 1.2rem; margin-bottom: 1.3rem; }
+.lp-tb-kick { display: inline-block; font-size: 0.74rem; font-weight: 800; letter-spacing: 0.06em; color: #0F172A; background: #FACC15;
+    border-radius: 999px; padding: 0.2rem 0.7rem; margin-bottom: 0.55rem; }
+.lp-tb-head h3 { margin: 0; font-size: clamp(1.35rem, 2vw, 1.7rem); font-weight: 800; color: #FFFFFF !important; letter-spacing: -0.02em; }
+.lp-tb-head p { margin: 0; color: #CBD5E1; font-size: 0.92rem; line-height: 1.5; max-width: 30rem; }
+.lp-tb-grid { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.85rem; }
+.lp-tb { position: relative; display: flex; align-items: center; gap: 0.85rem; padding: 0.95rem 1rem; border-radius: 16px;
+    background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(255, 255, 255, 0.12); overflow: hidden;
+    transition: transform .18s ease, background .18s ease, border-color .18s ease; }
+.lp-tb::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--c); }
+.lp-tb:hover { transform: translateY(-3px); background: rgba(255, 255, 255, 0.12); border-color: var(--c); }
+.lp-tb svg { flex: 0 0 46px; display: block; border-radius: 50%; box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.1), 0 8px 18px -6px var(--c); }
+.lp-tb b { display: block; font-size: 0.98rem; color: #FFFFFF; } .lp-tb span { display: block; font-size: 0.8rem; color: #CBD5E1; line-height: 1.4; margin-top: 0.1rem; }
+@media (max-width: 1100px) { .lp-tb-grid { grid-template-columns: repeat(2, 1fr); } }
+.kp-cow { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.2rem; border-radius: 18px; border: 1px solid #FED7AA;
+    background: linear-gradient(90deg, #FFF7ED, #FEFCE8); }
+.kp-cow svg { flex: 0 0 54px; border-radius: 50%; box-shadow: 0 0 0 5px rgba(234, 88, 12, 0.16), 0 10px 22px -8px #EA580C; }
+.kp-cow small { display: block; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; color: #C2410C; }
+.kp-cow b { display: block; font-size: 1.15rem; color: #0F172A; margin: 0.1rem 0; }
+.kp-cow span { display: block; font-size: 0.88rem; color: #475569; line-height: 1.45; }
+.kp-cow strong { color: #C2410C; }
+.kp-cow.mine { border-color: #F59E0B; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25); }
+.kp-cow.empty b { font-size: 1rem; }
+.lp-tbadges .kp-cow { position: relative; z-index: 1; margin-bottom: 0.95rem; background: linear-gradient(90deg, rgba(234, 88, 12, 0.28), rgba(250, 204, 21, 0.12));
+    border-color: rgba(250, 204, 21, 0.55); }
+.lp-tbadges .kp-cow b { color: #FFFFFF; } .lp-tbadges .kp-cow span { color: #E2E8F0; } .lp-tbadges .kp-cow small { color: #FDE047; }
+.lp-tbadges .kp-cow strong { color: #FDE047; }
 @media (max-width: 900px) { .lp-tb-grid { grid-template-columns: 1fr; } }
 .lp-badge-foot { text-align: center; color: #64748B; font-size: 0.86rem; margin-top: 1.1rem; }
 @media (max-width: 900px) { .lp-badges { grid-template-columns: 1fr; } }
@@ -8801,12 +8927,24 @@ def _lp_badge_grid() -> str:
 def _teacher_badge_strip() -> str:
     """Tanıtım sayfası: öğretmen rozetleri (gerçek öğretmen bilgisi içermez)."""
     items = "".join(
-        f'<div class="lp-tb">{gamify.badge_icon(code, color, 34)}<div><b>{html.escape(name)}</b><span>{html.escape(how)}</span></div></div>'
+        f'<div class="lp-tb" style="--c:{color};">{gamify.badge_icon(code, color, 46)}'
+        f'<div><b>{html.escape(name)}</b><span>{html.escape(how)}</span></div></div>'
         for code, (name, how, color) in gamify.TEACHER_BADGES.items()
     )
-    return (f'<div class="lp lp-tbadges"><div class="lp-tb-head"><b>Öğretmenler de Rozet Kazanır</b>'
-            f'<span>Miktar için değil; öğrencinin çözdüğü sorular, düzenli takip ve öğrencinin ilerlemesi için.</span></div>'
+    return (f'<div class="lp lp-tbadges"><div class="lp-tb-head"><div><span class="lp-tb-kick">ÖĞRETMENLER İÇİN</span>'
+            f'<h3>Öğretmenler de Rozet Kazanır</h3></div>'
+            f'<p>Miktar için değil; öğrencinin çözdüğü sorular, düzenli takip ve öğrencinin ilerlemesi için.</p></div>'
+            f'{coach_of_week_html(_coach_of_week_cached(), public=True)}'
             f'<div class="lp-tb-grid">{items}</div></div>')
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def _coach_of_week_cached() -> Optional[Dict[str, Any]]:
+    """Tanıtım sayfasında her ziyaretçide veritabanına gidilmesin (15 dakikada bir)."""
+    try:
+        return db.coach_of_week()
+    except Exception:
+        return None
 
 
 def _lp_star_board() -> str:
@@ -12261,6 +12399,13 @@ elif current_page == "Soru Havuzu":
                             st.warning("Bu soruyu az önce başka bir öğretmen aldı.")
 
 elif current_page == "Ekip Raporu":
+    st.markdown(coach_of_week_html(db.coach_of_week()), unsafe_allow_html=True)
+    past_winners = db.recent_coach_winners(8)
+    if past_winners:
+        with st.expander("Önceki Haftanın Koçları", icon=":material/emoji_events:"):
+            st.dataframe([{"Hafta": week_label(w["week"]), "Koç": w["coach_name"], "Öğrenci": w["student_name"],
+                           "Gün": f'{w["active_days"]}/7', "Soru": w["weekly_solved"]} for w in past_winners],
+                         hide_index=True, width="stretch")
     months = []
     d0 = date.today().replace(day=1)
     for _ in range(6):
@@ -12983,6 +13128,9 @@ elif current_page == "Koç Paneli":
     prof = db.coach_profile(cid)
     students = db.coach_students(cid) if prof else []
     this_week = db.week_key()
+    st.markdown(coach_of_week_html(db.coach_of_week(), me=cid), unsafe_allow_html=True)
+    st.caption("Haftanın Koçu her pazartesi seçilir: geçen haftayı platformda en çok gün çalışıp en çok soru çözerek "
+               "bitiren koçluk öğrencisinin koçu. Kazanan koç 'Haftanın Koçu' rozetini de alır.")
     t_st, t_prof = st.tabs([f"Öğrencilerim ({len(students)}/{prof['capacity'] if prof else db.COACH_DEFAULT_CAPACITY})",
                             "Koç profilim"])
 
