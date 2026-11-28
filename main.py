@@ -445,8 +445,25 @@ def init_db() -> None:
             conn.close()
 
 
+# Bir sayfa çiziminde aynı okuma sorgusu tekrar tekrar veritabanına gitmesin (veritabanı uzakta: her gidiş ~100 ms).
+# Önbellek her çizimin başında (begin_run) ve her yazmada boşaltılır; böylece hiçbir zaman eski veri gösterilmez.
+_run_cache = threading.local()
+
+
+def begin_run() -> None:
+    _run_cache.rows = {}
+
+
 def _q(sql: str, params: tuple = (), one: bool = False) -> Any:
-    rows = _run(sql, params, "rows")
+    cache = getattr(_run_cache, "rows", None)
+    key = (sql, tuple(params))
+    if cache is not None and key in cache:
+        rows = cache[key]
+    else:
+        rows = _run(sql, params, "rows")
+        if cache is not None:
+            cache[key] = rows
+    rows = [dict(r) for r in rows]  # çağıran sonucu değiştirse de önbellek bozulmasın
     if one:
         return rows[0] if rows else None
     return rows
@@ -454,11 +471,13 @@ def _q(sql: str, params: tuple = (), one: bool = False) -> Any:
 
 def _x(sql: str, params: tuple = ()) -> int:
     """Yazma sorgusu; etkilenen satır sayısını döner."""
+    begin_run()
     return _run(sql, params, "count")
 
 
 def _insert_id(sql: str, params: tuple = ()) -> int:
     """INSERT; yeni satırın id'sini döner."""
+    begin_run()
     return _run(sql, params, "id")
 
 
@@ -2197,6 +2216,7 @@ db = SimpleNamespace(
     help_team_stats=help_team_stats,
     help_unseen_answers=help_unseen_answers,
     init_db=init_db,
+    begin_run=begin_run,
     cleanup_invalid_coaches=_cleanup_invalid_coaches,
     join_class=join_class,
     latest_pending_payment=latest_pending_payment,
@@ -2243,6 +2263,7 @@ db = SimpleNamespace(
     week_key=week_key,
     weekly_stats=weekly_stats,
 )
+db.begin_run()  # her çizim baştan çalıştığı için okuma önbelleği burada sıfırlanır
 
 
 # ==============================================================================
@@ -2961,8 +2982,7 @@ def role_label(user: Optional[Dict[str, Any]]) -> str:
     """Hesapta görünen rol: yöneticinin verdiği unvan varsa o, yoksa kurucular için 'Kurucu / Öğretmen', diğerleri için rol."""
     if not user:
         return ""
-    fresh = get_user(int(user["id"])) if user.get("id") else None  # unvan sonradan verildiyse yeniden giriş gerekmesin
-    title = ((fresh or user).get("title") or "").strip()
+    title = (user.get("title") or "").strip()  # USER her çizimde veritabanından tazelendiği için yeni unvan hemen görünür
     if title:
         return title
     base = ROLE_LABELS.get(user.get("role"), user.get("role") or "")
@@ -5370,15 +5390,31 @@ def render_badge_grid(earned: Dict[str, str]) -> None:
     st.markdown(f'<div class="kp-badge-grid">{"".join(cells)}</div>', unsafe_allow_html=True)
 
 
+TEACHER_BADGE_REFRESH_MIN = 10
+
+
+def teacher_badges_cached(teacher_id: int, force: bool = False) -> Dict[str, Dict[str, Any]]:
+    """Rozet durumunu oturumda saklar; en fazla 10 dakikada bir yeniden hesaplar (her tıklamada 20+ sorgu atılmasın)."""
+    key = f"_tbadges_{teacher_id}"
+    cached = st.session_state.get(key)
+    if cached and not force and (time.time() - cached["at"]) < TEACHER_BADGE_REFRESH_MIN * 60:
+        return cached["status"]
+    earned = db.user_badges(teacher_id)
+    if FOUNDER_ALL_BADGES and is_team_admin(db.get_user(teacher_id)):
+        for code in gamify.TEACHER_BADGES:
+            if code not in earned:
+                db.award_badge(teacher_id, code)
+    status = db.teacher_badge_status(teacher_id)
+    for code, st_ in status.items():
+        if st_["earned"] and code not in earned and db.award_badge(teacher_id, code):
+            st.toast(f"Yeni rozet: {gamify.TEACHER_BADGES[code][0]}", icon=":material/military_tech:")
+    st.session_state[key] = {"at": time.time(), "status": status}
+    return status
+
+
 def render_teacher_badges(teacher_id: int, compact: bool = False) -> None:
     """Öğretmen rozetleri: kazanılanlar renkli, kazanılmayanlar gri ve ilerlemesiyle."""
-    _owner = db.get_user(teacher_id)
-    if FOUNDER_ALL_BADGES and is_team_admin(_owner):
-        for code in gamify.TEACHER_BADGES:
-            db.award_badge(teacher_id, code)
-    for code in db.award_teacher_badges(teacher_id):
-        st.toast(f"Yeni rozet: {gamify.TEACHER_BADGES[code][0]}", icon=":material/military_tech:")
-    status = db.teacher_badge_status(teacher_id)
+    status = teacher_badges_cached(teacher_id)
     earned = db.user_badges(teacher_id)
     n_earned = sum(1 for c in gamify.TEACHER_BADGES if c in earned)
     st.markdown(
@@ -5415,6 +5451,14 @@ def clear_page_ephemeral_state(target_page: str) -> None:
         st.session_state.pop("last_exam_report", None)
     if target_page != "Öğrenci Röntgeni":
         st.session_state.pop("xray_last_scan", None)
+
+
+def _nav_to(page_name: str) -> None:
+    """Menü düğmesinin geri çağrısı: Streamlit bunu sayfa çizilmeden önce çalıştırır."""
+    if page_name in PAGES:
+        clear_page_ephemeral_state(page_name)
+        st.session_state.active_page = page_name
+        trigger_loader_bar()
 
 
 def navigate_to(page_name: str) -> None:
@@ -7083,6 +7127,7 @@ def _database_url() -> str:
 
 
 db.configure(_database_url())
+db.begin_run()  # bu çizim için okuma önbelleği sıfırdan başlar
 
 
 @st.cache_resource
@@ -9209,17 +9254,16 @@ with st.sidebar:
             st.markdown(f'<div class="kp-nav-title">{html.escape(tr_upper(group_title))}</div>', unsafe_allow_html=True)
         for p_name, p_label, p_icon in items:
             is_current = st.session_state.active_page == p_name
-            if st.button(
+            # on_click: sayfa değişikliği çizimden ÖNCE uygulanır; ikinci bir yeniden çalıştırma (st.rerun) gerekmez
+            st.button(
                 p_label,
                 key=f"nav_{p_name}",
                 icon=p_icon,
                 type="primary" if is_current else "secondary",
                 width="stretch",
-            ):
-                clear_page_ephemeral_state(p_name)
-                st.session_state.active_page = p_name
-                trigger_loader_bar()
-                st.rerun()
+                on_click=_nav_to,
+                args=(p_name,),
+            )
 
     # Paket & kota kartı (ilerleme çubuklu)
     total_q = int(bag_summary_global["monthly_quota"])
@@ -12596,8 +12640,7 @@ elif current_page == "Seviyem":
 # ==============================================================================
 elif current_page == "Koç Paneli":
     cid = USER["id"]
-    for _nb in db.award_teacher_badges(cid):
-        st.toast(f"Yeni rozet: {gamify.TEACHER_BADGES[_nb][0]}", icon=":material/military_tech:")
+    teacher_badges_cached(cid)  # koçluk rozetleri en fazla 10 dakikada bir güncellenir
     prof = db.coach_profile(cid)
     students = db.coach_students(cid) if prof else []
     this_week = db.week_key()
