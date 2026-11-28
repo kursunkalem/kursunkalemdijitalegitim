@@ -3328,7 +3328,20 @@ YKS_TARGET = datetime(2027, 6, 19, 10, 15, 0)
 LANDING_STATS: List[Tuple[str, str]] = []  # örn. [("1.250", "kayıtlı öğrenci")]
 # Tanıtım sayfasındaki "Ekibimiz" bölümü: doldurulunca görünür, boşken hiç gösterilmez.
 # örn. [{"ad": "Ayşe Yılmaz", "brans": "Matematik Öğretmeni", "deneyim": "12 yıl LGS hazırlık deneyimi"}]
+# "Koçlarımızla Tanışın": doldurulunca görünür. "foto" isteğe bağlı (GitHub'a yüklenen resmin adresi); yoksa baş harfler gösterilir.
+# örn. [{"ad": "Ayşe Yılmaz", "brans": "Matematik", "deneyim": "12 yıl LGS hazırlık deneyimi", "foto": ""}]
 LANDING_TEAM: List[Dict[str, str]] = []
+# Üst şeritteki gerçek rakamlar (değiştirmek için yalnızca sayıyı yazın)
+TEACHER_COUNT = 50
+# Kurucu mesajı: boş bırakılırsa bölüm görünmez
+FOUNDER_NAME = "Kürşat Han Kurşun"
+FOUNDER_TITLE = "Kurucu · Kurşun Kalem Dijital Ofis"
+FOUNDER_MESSAGE = (
+    "Kurşun Kalem'i, her öğrencinin nerede zorlandığını öğretmeni ve ailesi zamanında görsün diye kurduk. "
+    "Yapay zekâ işin yükünü alıyor; son sözü ise her zaman öğretmen söylüyor. "
+    "Gecemizi gündüzümüze kattık, öğretmenlerimize ve öğrencilerimize ulaştık. "
+    "Şimdi sıra sizde: çocuğunuzun gelişimini birlikte, adım adım takip edelim."
+)
 # Veli / öğretmen yorumları: yalnızca GERÇEK ve izni alınmış yorumlar yazılır; boşken bölüm hiç görünmez.
 # örn. [{"metin": "Kızımın hangi konuda zorlandığını ilk kez net gördüm.", "kisi": "Ayşe H.", "rol": "8. sınıf velisi"}]
 LANDING_TESTIMONIALS: List[Dict[str, str]] = []
@@ -8234,6 +8247,71 @@ LANDING_CSS = """
 #iletisim .lp-kicker { background: #FBCFE8; color: #9D174D !important; }
 /* Fiyatlar ve yasal metinler sade kalır */
 #fiyatlar .lp-kicker { background: #DCFCE7; color: #166534 !important; }
+
+/* ===== Kahraman: kime hitap ===== */
+.lp-who { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 1.1rem; }
+.lp-who small { width: 100%; font-size: 0.8rem; font-weight: 700; color: #64748B; letter-spacing: 0.02em; }
+.lp-who a { display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.5rem 0.95rem; border-radius: 999px; font-weight: 700;
+    font-size: 0.92rem; text-decoration: none !important; border: 2px solid transparent; transition: transform .15s ease, box-shadow .15s ease; }
+.lp-who a i { font-style: normal; }
+.lp-who a:hover { transform: translateY(-2px); box-shadow: 0 10px 20px -14px rgba(15, 23, 42, 0.6); }
+.lp-who .w-veli { background: #FEF3C7; color: #92400E !important; border-color: #FDE68A; }
+.lp-who .w-ogr { background: #DBEAFE; color: #1E40AF !important; border-color: #BFDBFE; }
+.lp-who .w-std { background: #FCE7F3; color: #9D174D !important; border-color: #FBCFE8; }
+.lp-who .w-kurum { background: #DCFCE7; color: #166534 !important; border-color: #BBF7D0; }
+/* ===== Rakam şeridi ===== */
+.lp-proof { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin: 2.6rem 0 0; border-radius: 20px; overflow: hidden;
+    background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%); box-shadow: 0 20px 40px -26px rgba(30, 58, 138, 0.7); }
+.lp-proof > div { padding: 1.2rem 1rem; text-align: center; border-right: 1px solid rgba(255, 255, 255, 0.1); }
+.lp-proof > div:last-child { border-right: 0; }
+.lp-proof b { display: block; font-size: clamp(1.5rem, 2.6vw, 2.1rem); font-weight: 800; color: #FACC15; line-height: 1.15; }
+.lp-proof span { display: block; color: #E2E8F0; font-size: 0.88rem; margin-top: 0.15rem; }
+/* ===== Koçlar ===== */
+.lp-team > div { text-align: center; padding: 1.3rem 1.1rem !important; border-top: 4px solid #FACC15 !important; background: #FFFFFF; }
+.lp-team > div:nth-child(4n+2) { border-top-color: #F472B6 !important; } .lp-team > div:nth-child(4n+3) { border-top-color: #1D4ED8 !important; }
+.lp-team > div:nth-child(4n+4) { border-top-color: #16A34A !important; }
+.lp-team b { display: block; color: #0F172A; } .lp-team span:not(.lp-av) { display: block; color: #1D4ED8; font-weight: 600; font-size: 0.88rem; }
+.lp-team p { color: #64748B; font-size: 0.86rem; margin: 0.35rem 0 0; }
+.lp-av { width: 72px; height: 72px; border-radius: 50%; display: flex !important; align-items: center; justify-content: center; margin: 0 auto 0.6rem;
+    font-weight: 800; font-size: 1.4rem; color: #0F172A; background: #FDE68A; object-fit: cover; }
+.lp-team .lp-av, .lp-founder .lp-av { color: #0F172A !important; }
+.lp-av.c1 { background: #FBCFE8; } .lp-av.c2 { background: #BFDBFE; } .lp-av.c3 { background: #BBF7D0; }
+/* ===== Kurucu mesajı ===== */
+.lp-founder { position: relative; max-width: 860px; margin: 0 auto; border-radius: 24px; padding: 2.4rem 2.6rem 1.8rem;
+    background: linear-gradient(135deg, #FFFBEB 0%, #FFFFFF 60%, #EFF6FF 100%); border: 1px solid #FDE68A; }
+.lp-founder-q { position: absolute; left: 1.4rem; top: -0.4rem; font-size: 6rem; line-height: 1; color: #FACC15; font-family: Georgia, serif; }
+.lp-founder p { font-size: 1.12rem; line-height: 1.7; color: #1E293B; margin: 0 0 1.3rem; }
+.lp-founder-by { display: flex; align-items: center; gap: 0.8rem; }
+.lp-founder-by .lp-av { width: 52px; height: 52px; font-size: 1.05rem; margin: 0; }
+.lp-founder-by b { display: block; color: #0F172A; } .lp-founder-by small { color: #64748B; }
+.lp-founder-by img { width: 52px; height: 60px; margin-left: auto; }
+/* ===== Telefon görünümü ===== */
+@media (max-width: 900px) {
+  .lp-proof { grid-template-columns: repeat(2, 1fr); }
+  .lp-proof > div:nth-child(2) { border-right: 0; }
+  .lp-proof > div:nth-child(-n+2) { border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+}
+@media (max-width: 640px) {
+  .block-container { padding-left: 1rem !important; padding-right: 1rem !important; padding-top: 1rem !important; }
+  /* Üst menü: alt alta dizilmesin, tek satırda kalsın */
+  .st-key-lp_navbar [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.4rem !important; }
+  .st-key-lp_navbar [data-testid="stColumn"] { min-width: 0 !important; width: auto !important; flex: 0 0 auto !important; }
+  .st-key-lp_navbar [data-testid="stColumn"]:first-child { flex: 1 1 auto !important; overflow: hidden; }
+  .st-key-lp_navbar { margin-bottom: 1.6rem; }
+  .st-key-lp_navbar .lp-brand-text, .st-key-lp_navbar .lp-brand-word { font-size: 0.95rem !important; }
+  .st-key-lp_nav_trial button { padding-left: 0.7rem !important; padding-right: 0.7rem !important; }
+  .st-key-lp_nav_trial button p, .st-key-lp_nav_login button p { font-size: 0.82rem !important; }
+  .lp-hero-title { font-size: 2.05rem !important; }
+  .lp-lead { font-size: 0.98rem !important; }
+  .lp-h2 { font-size: 1.55rem !important; }
+  .lp-who a { flex: 1 1 40%; min-width: 0; justify-content: center; padding: 0.55rem 0.3rem; font-size: 0.84rem; gap: 0.25rem; }
+  .lp-proof b { font-size: 1.45rem; } .lp-proof span { font-size: 0.8rem; }
+  #veliler { padding: 2rem 1rem 1.6rem; }
+  .st-key-lp_tools, .st-key-lp_contact { padding: 0.6rem 0.9rem 1rem !important; }
+  .lp-founder { padding: 2.2rem 1.3rem 1.4rem; } .lp-founder p { font-size: 1rem; }
+  .lp-cd b { font-size: 2.6rem; }
+  .lp-tbadges { padding: 1.3rem 1rem; }
+}
 """
 
 UI_THEME_CSS_LANDING = """
@@ -9247,8 +9325,11 @@ HELPER_CSS = """
 @media (max-width: 640px) {
   .st-key-kk_helper { right: 12px; bottom: 12px; }
   .st-key-kk_helper [data-testid="stPopover"] > div > button, .st-key-kk_helper [data-testid="stPopoverButton"] {
-      min-height: 56px !important; padding-left: 64px !important; }
-  .st-key-kk_helper [data-testid="stPopover"] > div > button::before, .st-key-kk_helper [data-testid="stPopoverButton"]::before { width: 60px; height: 60px; }
+      min-height: 60px !important; width: 60px !important; min-width: 60px !important; padding: 0 !important; }
+  .st-key-kk_helper [data-testid="stPopover"] > div > button p, .st-key-kk_helper [data-testid="stPopoverButton"] p,
+  .st-key-kk_helper [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] { display: none !important; }
+  .st-key-kk_helper [data-testid="stPopover"] > div > button::before, .st-key-kk_helper [data-testid="stPopoverButton"]::before {
+      width: 54px; height: 54px; left: 1px; }
 }
 """
 
@@ -9543,7 +9624,12 @@ def render_landing() -> None:
                 st.link_button("Kurumum İçin Demo İste", demo_link, width="stretch")
         st.markdown(
             '<div class="lp lp-trustline"><span>Kart bilgisi gerekmez</span><span>Kurulum yok</span>'
-            "<span>5–12. sınıf, LGS ve YKS</span></div>",
+            "<span>5–12. sınıf, LGS ve YKS</span></div>"
+            '<div class="lp lp-who"><small>Siz kimsiniz?</small>'
+            '<a href="#veliler" class="w-veli"><i>👪</i>Veliyim</a>'
+            '<a href="#nasil-calisir" class="w-ogr"><i>🍎</i>Öğretmenim</a>'
+            '<a href="#rozetler" class="w-std"><i>🎒</i>Öğrenciyim</a>'
+            '<a href="#iletisim" class="w-kurum"><i>🏫</i>Kurumum</a></div>',
             unsafe_allow_html=True,
         )
     with hero_r:
@@ -9558,6 +9644,16 @@ def render_landing() -> None:
             _hero_video_sound()
         else:
             st.markdown(_lp_app_window(), unsafe_allow_html=True)
+
+    # ---------- Rakam şeridi (yalnızca gerçek bilgiler) ----------
+    st.markdown(
+        f'<div class="lp lp-proof">'
+        f'<div><b>{TEACHER_COUNT}</b><span>Kişilik Öğretmen Kadrosu</span></div>'
+        f'<div><b>✓</b><span>Öğretmen Onaylı Sorular</span></div>'
+        f'<div><b>7/24</b><span>Zeki Kurşun Kalem Asistan</span></div>'
+        f'<div><b>Her Hafta</b><span>Veliye Gelişim Özeti</span></div></div>',
+        unsafe_allow_html=True,
+    )
 
     # ---------- Yeni: Animasyonlu ders (canlı demo) ----------
     st.markdown(
@@ -9902,19 +9998,33 @@ def render_landing() -> None:
 
     # ---------- Ekip (LANDING_TEAM doldurulunca görünür) ----------
     if LANDING_TEAM:
+        def _avatar(m: Dict[str, str], i: int) -> str:
+            foto = str(m.get("foto") or "").strip()
+            if foto.startswith("https://"):
+                return f'<img class="lp-av" src="{html.escape(foto)}" alt=""/>'
+            ini = "".join(w[0] for w in str(m.get("ad", "?")).split()[:2]).upper()
+            return f'<span class="lp-av c{i % 4}">{html.escape(ini)}</span>'
         team_cards = "".join(
-            f'<div><b>{html.escape(m.get("ad", ""))}</b><span>{html.escape(m.get("brans", ""))}</span>'
+            f'<div>{_avatar(m, i)}<b>{html.escape(m.get("ad", ""))}</b><span>{html.escape(m.get("brans", ""))}</span>'
             f'<p>{html.escape(m.get("deneyim", ""))}</p></div>'
-            for m in LANDING_TEAM
+            for i, m in enumerate(LANDING_TEAM)
         )
         st.markdown(
-            f"""
-            <div class="lp lp-section lp-center" id="ekip">
-                <div class="lp-kicker">Ekibimiz</div>
-                <h2 class="lp-h2">Soruları ve Cevapları Kontrol Eden Öğretmenler</h2>
-                <div class="lp-team">{team_cards}</div>
-            </div>
-            """,
+            f'<div class="lp lp-section lp-center" id="ekip"><div class="lp-kicker">Ekibimiz</div>'
+            f'<h2 class="lp-h2">Koçlarımızla Tanışın</h2>'
+            f'<p class="lp-sub">Soruları onaylayan, öğrencileri haftalık takip eden gerçek öğretmenler.</p>'
+            f'<div class="lp-team">{team_cards}</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    # ---------- Kurucu mesajı ----------
+    if FOUNDER_MESSAGE:
+        ini = "".join(w[0] for w in FOUNDER_NAME.split()[:2]).upper()
+        st.markdown(
+            f'<div class="lp lp-section"><div class="lp-founder"><div class="lp-founder-q">“</div>'
+            f'<p>{html.escape(FOUNDER_MESSAGE)}</p><div class="lp-founder-by"><span class="lp-av c0">{html.escape(ini)}</span>'
+            f'<div><b>{html.escape(FOUNDER_NAME)}</b><small>{html.escape(FOUNDER_TITLE)}</small></div>'
+            f'<img src="{MASCOT_DATA_URI}" alt=""/></div></div></div>',
             unsafe_allow_html=True,
         )
 
