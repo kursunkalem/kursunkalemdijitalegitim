@@ -3867,7 +3867,7 @@ st.markdown(f"<style>{css_to_inject}</style>", unsafe_allow_html=True)
 # ==============================================================================
 # AÇILIŞ ANİMASYONU (oturum başına bir kez)
 # ==============================================================================
-SPLASH_ENABLED = False  # Açılış animasyonu ilk görünümü ~3 sn geciktiriyordu
+SPLASH_ENABLED = True
 SPLASH_TITLE = "Kurşun Kalem"
 SPLASH_SUBTITLE = "Dijital Okul"
 
