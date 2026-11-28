@@ -184,6 +184,15 @@ CREATE TABLE IF NOT EXISTS help_images (
     data_b64 TEXT NOT NULL,
     PRIMARY KEY (request_id, kind)
 );
+CREATE TABLE IF NOT EXISTS help_credit_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    delta INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    ref TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_credit_user ON help_credit_ledger (user_id);
 CREATE TABLE IF NOT EXISTS teacher_profiles (
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     org_name TEXT,
@@ -205,10 +214,13 @@ def _now() -> str:
 
 _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "classes",
            "class_members", "assignments", "submissions", "payments", "report_log",
-           "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images"]
+           "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
+           "help_credit_ledger"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
-_MIGRATIONS = [("assignments", "video_url", "TEXT")]
+_MIGRATIONS = [("assignments", "video_url", "TEXT"),
+               ("help_requests", "source", "TEXT"),
+               ("help_requests", "reject_reason", "TEXT")]
 
 # Şema her değiştiğinde bu değer değişir; uygulama bunu görünce tabloları yeniden kontrol eder
 SCHEMA_VERSION = hashlib.sha1((_SCHEMA_SQLITE + repr(_MIGRATIONS)).encode("utf-8")).hexdigest()[:12]
@@ -1012,7 +1024,36 @@ def student_xray(student_id: int, teacher_id: Optional[int] = None) -> Dict[str,
 # ------------------------------------------------------------------------------
 HELP_CLAIM_MINUTES = 30  # Üstlenilen soru bu süre içinde cevaplanmazsa havuza geri döner
 HELP_COLS = ("id, student_id, grade, branch, note, status, created_at, claimed_by, claimed_at, "
-             "answered_by, answered_at, answer_text, rating")
+             "answered_by, answered_at, answer_text, rating, source, reject_reason")
+
+
+class NoHelpCredits(ValueError):
+    """Öğrencinin ücretsiz hakkı ve kredisi kalmadı."""
+
+
+def help_credit_balance(user_id: int) -> int:
+    row = _q("SELECT COALESCE(SUM(delta), 0) AS n FROM help_credit_ledger WHERE user_id = ?", (user_id,), one=True)
+    return int(row["n"]) if row else 0
+
+
+def add_help_credits(user_id: int, credits: int, reason: str, ref: str) -> bool:
+    """Kredi ekler; aynı ref (ör. ödeme token'ı) ikinci kez eklenmez. Eklendiyse True."""
+    if _q("SELECT 1 AS ok FROM help_credit_ledger WHERE user_id = ? AND reason = ? AND ref = ?",
+          (user_id, reason, ref), one=True):
+        return False
+    _insert_id("INSERT INTO help_credit_ledger (user_id, delta, reason, ref, created_at) VALUES (?,?,?,?,?)",
+               (user_id, int(credits), reason, ref, _now()))
+    return True
+
+
+def help_free_left(user_id: int, free_trial: int, free_monthly: int) -> int:
+    """Kalan ücretsiz soru: tek seferlik deneme hakkı ile aylık hak arasından büyük olanı."""
+    used_total = _q("SELECT COUNT(*) AS n FROM help_requests WHERE student_id = ? AND source = 'ucretsiz' "
+                    "AND status <> 'iade'", (user_id,), one=True)["n"]
+    used_month = _q("SELECT COUNT(*) AS n FROM help_requests WHERE student_id = ? AND source = 'ucretsiz' "
+                    "AND status <> 'iade' AND created_at >= ?",
+                    (user_id, datetime.now().date().replace(day=1).isoformat()), one=True)["n"]
+    return max(free_trial - int(used_total), free_monthly - int(used_month), 0)
 
 
 def _claim_cutoff() -> str:
@@ -1026,15 +1067,25 @@ def help_count_today(student_id: int) -> int:
 
 
 def create_help_request(student_id: int, grade: str, branch: str, note: str, image_b64: str, mime: str,
-                        daily_limit: int) -> int:
+                        daily_limit: int, free_trial: int = 0, free_monthly: int = 0) -> int:
+    """Önce ücretsiz hak, yoksa 1 kredi kullanılır; ikisi de yoksa NoHelpCredits."""
     if not image_b64:
         raise ValueError("Sorunun fotoğrafını ekleyin.")
     if help_count_today(student_id) >= daily_limit:
         raise ValueError(f"Bugünkü soru hakkın doldu ({daily_limit}). Yarın yeniden sorabilirsin.")
+    if help_free_left(student_id, free_trial, free_monthly) > 0:
+        source = "ucretsiz"
+    elif help_credit_balance(student_id) > 0:
+        source = "kredi"
+    else:
+        raise NoHelpCredits("Soru hakkın kalmadı. Aşağıdan bir soru paketi alarak devam edebilirsin.")
     rid = _insert_id(
-        "INSERT INTO help_requests (student_id, grade, branch, note, status, created_at) VALUES (?,?,?,?,?,?)",
-        (student_id, grade or "", branch or "", (note or "").strip()[:500], "bekliyor", _now()),
+        "INSERT INTO help_requests (student_id, grade, branch, note, status, created_at, source) VALUES (?,?,?,?,?,?,?)",
+        (student_id, grade or "", branch or "", (note or "").strip()[:500], "bekliyor", _now(), source),
     )
+    if source == "kredi":
+        _insert_id("INSERT INTO help_credit_ledger (user_id, delta, reason, ref, created_at) VALUES (?,?,?,?,?)",
+                   (student_id, -1, "soru", str(rid), _now()))
     _x("INSERT INTO help_images (request_id, kind, mime, data_b64) VALUES (?,?,?,?)", (rid, "soru", mime, image_b64))
     return rid
 
@@ -1103,6 +1154,20 @@ def answer_help(request_id: int, solver_id: int, text: str, image_b64: str = "",
         _x("INSERT INTO help_images (request_id, kind, mime, data_b64) VALUES (?,?,?,?) "
            "ON CONFLICT(request_id, kind) DO UPDATE SET mime = excluded.mime, data_b64 = excluded.data_b64",
            (request_id, "cevap", mime, image_b64))
+
+
+def reject_help(request_id: int, solver_id: int, reason: str) -> None:
+    """Cevaplanamayan soru (okunmuyor, eksik vb.): öğrenciye hakkı iade edilir."""
+    if not (reason or "").strip():
+        raise ValueError("Öğrenciye iade nedenini yazın.")
+    row = _q(f"SELECT {HELP_COLS} FROM help_requests WHERE id = ? AND claimed_by = ? AND status = 'alindi'",
+             (request_id, solver_id), one=True)
+    if not row:
+        raise ValueError("Bu soru artık sizde değil.")
+    _x("UPDATE help_requests SET status = 'iade', reject_reason = ?, answered_at = ? WHERE id = ?",
+       (reason.strip()[:300], _now(), request_id))
+    if row.get("source") == "kredi":
+        add_help_credits(row["student_id"], 1, "iade", str(request_id))
 
 
 def get_help_request(request_id: int) -> Optional[Dict[str, Any]]:
@@ -1197,6 +1262,14 @@ def latest_pending_payment(user_id: int) -> Optional[Dict[str, Any]]:
     return row
 
 
+def payments_between(since: str, until: str, status: str = "success") -> List[Dict[str, Any]]:
+    rows = _q("SELECT * FROM payments WHERE status = ? AND COALESCE(verified_at, created_at) >= ? "
+              "AND COALESCE(verified_at, created_at) < ?", (status, since, until))
+    for r in rows:
+        r["plan"] = json.loads(r.pop("plan_json"))
+    return rows
+
+
 def mark_payment(token: str, status: str) -> None:
     _x("UPDATE payments SET status = ?, verified_at = ? WHERE token = ?", (status, _now(), token))
 
@@ -1223,6 +1296,7 @@ db = SimpleNamespace(
     GENERATED_EMAIL_DOMAIN=GENERATED_EMAIL_DOMAIN,
     HELP_CLAIM_MINUTES=HELP_CLAIM_MINUTES,
     HELP_COLS=HELP_COLS,
+    NoHelpCredits=NoHelpCredits,
     PG_URL=PG_URL,
     RESET_MAX_ATTEMPTS=RESET_MAX_ATTEMPTS,
     RESET_TTL_MIN=RESET_TTL_MIN,
@@ -1232,6 +1306,7 @@ db = SimpleNamespace(
     activity_days=activity_days,
     add_bank_questions=add_bank_questions,
     add_exam_result=add_exam_result,
+    add_help_credits=add_help_credits,
     answer_help=answer_help,
     assignment_results=assignment_results,
     authenticate=authenticate,
@@ -1268,6 +1343,8 @@ db = SimpleNamespace(
     hash_password=hash_password,
     help_claimed_by=help_claimed_by,
     help_count_today=help_count_today,
+    help_credit_balance=help_credit_balance,
+    help_free_left=help_free_left,
     help_pool=help_pool,
     help_pool_count=help_pool_count,
     help_requests_for_student=help_requests_for_student,
@@ -1282,10 +1359,12 @@ db = SimpleNamespace(
     load_state=load_state,
     log_report_sent=log_report_sent,
     mark_payment=mark_payment,
+    payments_between=payments_between,
     questions_to_text=questions_to_text,
     rate_help=rate_help,
     recent_exam_results=recent_exam_results,
     record_practice=record_practice,
+    reject_help=reject_help,
     release_help=release_help,
     remove_member=remove_member,
     report_already_sent=report_already_sent,
@@ -1883,8 +1962,21 @@ ROLE_PAGES: Dict[str, List[str]] = {
 }
 
 # Öğretmene Sor: öğrenci başına günlük soru hakkı ve bir öğretmenin aynı anda üstlenebileceği soru sayısı
-HELP_DAILY_LIMIT = 3
+HELP_DAILY_LIMIT = 5
 HELP_MAX_CLAIMS = 3
+# Ücretsiz haklar: her öğrenciye bir kerelik deneme hakkı + (istersen) her ay yenilenen hak.
+# Her cevap ekibe para ödettiği için aylık ücretsiz hak varsayılan olarak kapalı.
+HELP_FREE_TRIAL = 2
+HELP_FREE_MONTHLY = 0
+# Çözüm ekibine cevap başına ödenen ücret (₺); Ekip Raporu'ndaki ödeme listesi bununla hesaplanır.
+HELP_SOLVER_PAY = 40
+# Soru paketleri (fiyatlar KDV dahil). Hesap: cevap maliyeti 40 ₺; fiyattan %20 KDV ve ~%3,5 ödeme
+# komisyonu düşünce soru başına net ~72 / 64 / 59 ₺ kalır.
+HELP_PACKS: List[Dict[str, Any]] = [
+    {"id": "SP5", "name": "5 Soru", "credits": 5, "price": 449, "note": "Denemek için"},
+    {"id": "SP15", "name": "15 Soru", "credits": 15, "price": 1199, "note": "En çok tercih edilen"},
+    {"id": "SP30", "name": "30 Soru", "credits": 30, "price": 2199, "note": "Sınav dönemi için"},
+]
 
 
 def _team_emails(key: str) -> set:
@@ -5037,6 +5129,52 @@ def render_school_backpack_panel() -> Dict[str, Any]:
     return summary
 
 
+def apply_paid_plan(payment: Dict[str, Any]) -> str:
+    """Doğrulanmış ödemenin karşılığını verir: soru kredisi ya da abonelik paketi."""
+    plan = payment["plan"]
+    if plan.get("kind") == "help_credits":
+        db.add_help_credits(payment["user_id"], int(plan["credits"]), "satin_alma", payment["token"])
+        return f"{plan['credits']} soru hakkı hesabına eklendi."
+    activate_plan(plan, payment["billing_cycle"])
+    return "Paketin aktif!"
+
+
+def verify_pending_payment() -> Tuple[str, str]:
+    """Son bekleyen ödemeyi iyzico'dan sorgular. ('ok'|'failed'|'pending'|'none', mesaj)"""
+    pending_pay = db.latest_pending_payment(current_user_id())
+    if not pending_pay:
+        return "none", "Bekleyen ödeme yok."
+    try:
+        chk = retrieve_iyzico_checkout(pending_pay["token"])
+    except Exception as exc:
+        chk = {"status": "failure", "errorMessage": str(exc)}
+    paid_ok = (
+        chk.get("status") == "success"
+        and chk.get("paymentStatus") == "SUCCESS"
+        and float(chk.get("paidPrice") or 0) + 0.01 >= float(pending_pay["amount"])
+    )
+    if paid_ok:
+        db.mark_payment(pending_pay["token"], "success")
+        msg = apply_paid_plan(pending_pay)
+        record_activity("iyzico", f"Ödeme doğrulandı: {pending_pay['plan'].get('name', '')}")
+        st.session_state.pop("iyzico_last_response", None)
+        return "ok", msg
+    if chk.get("paymentStatus") == "FAILURE":
+        db.mark_payment(pending_pay["token"], "failed")
+        return "failed", "Ödeme başarısız görünüyor. Kartınızdan çekim yapılmadıysa tekrar deneyebilirsiniz."
+    return "pending", f"Ödeme henüz tamamlanmamış görünüyor. {chk.get('errorMessage', '')}"
+
+
+def render_iyzico_form() -> None:
+    iyz_res = st.session_state.get("iyzico_last_response")
+    if isinstance(iyz_res, dict) and iyz_res.get("status") == "success":
+        pay_url = iyz_res.get("paymentPageUrl")
+        if pay_url:
+            st.link_button("Güvenli iyzico ödeme sayfasını aç", str(pay_url), type="primary")
+        if iyz_res.get("checkoutFormContent"):
+            embed_html(str(iyz_res["checkoutFormContent"]), height=460)
+
+
 def render_iyzico_simulator(
     package_name: str,
     monthly_price: int,
@@ -5127,27 +5265,14 @@ def render_iyzico_simulator(
             pending_pay = db.latest_pending_payment(current_user_id())
             if st.button("Ödemeyi tamamladım, doğrula", key=f"verify_btn_{display_label}",
                          width="stretch", disabled=pending_pay is None):
-                try:
-                    chk = retrieve_iyzico_checkout(pending_pay["token"])
-                except Exception as exc:
-                    chk = {"status": "failure", "errorMessage": str(exc)}
-                paid_ok = (
-                    chk.get("status") == "success"
-                    and chk.get("paymentStatus") == "SUCCESS"
-                    and float(chk.get("paidPrice") or 0) + 0.01 >= float(pending_pay["amount"])
-                )
-                if paid_ok:
-                    db.mark_payment(pending_pay["token"], "success")
-                    activate_plan(pending_pay["plan"], pending_pay["billing_cycle"])
-                    record_activity("iyzico", f"Ödeme doğrulandı: {pending_pay['plan'].get('name', '')}")
-                    st.session_state.pop("iyzico_last_response", None)
-                    st.success("Ödemen doğrulandı, paketin aktif!")
+                v_status, v_msg = verify_pending_payment()
+                if v_status == "ok":
+                    st.success(f"Ödemen doğrulandı. {v_msg}")
                     st.balloons()
-                elif chk.get("paymentStatus") == "FAILURE":
-                    db.mark_payment(pending_pay["token"], "failed")
-                    st.error("Ödeme başarısız görünüyor. Kartınızdan çekim yapılmadıysa tekrar deneyebilirsiniz.")
+                elif v_status == "failed":
+                    st.error(v_msg)
                 else:
-                    st.info(f"Ödeme henüz tamamlanmamış görünüyor. {chk.get('errorMessage', '')}")
+                    st.info(v_msg)
 
     with btn_c3:
         brief_docx = build_commercial_brief_docx(
@@ -6359,7 +6484,7 @@ def render_landing() -> None:
                     <div class="lp-price-val">{min_student} ₺ <small>/ ay'dan başlayan</small></div>
                     <div class="lp-price-desc">Öğretmeni sistemi kullanmayan öğrenciler için.</div>
                     <ul class="lp-price-list">
-                        <li>İlk {FREE_PLAN["monthly_quota"]} soru ücretsiz</li>
+                        <li>Öğretmene Sor: ilk {HELP_FREE_TRIAL} soru ücretsiz</li>
                         <li>Fotoğrafla soru çözümü</li>
                         <li>Mini deneme ve hata defteri</li>
                         <li>Haftalık çalışma planı</li>
@@ -6771,7 +6896,8 @@ def short_name(name: str) -> str:
     return parts[0] + (f" {parts[-1][0]}." if len(parts) > 1 else "")
 
 
-HELP_STATUS_LABEL = {"bekliyor": "Sırada", "alindi": "Öğretmen inceliyor", "cevaplandi": "Cevaplandı"}
+HELP_STATUS_LABEL = {"bekliyor": "Sırada", "alindi": "Öğretmen inceliyor", "cevaplandi": "Cevaplandı",
+                     "iade": "Hakkın iade edildi"}
 
 
 def render_lesson_video(url: str) -> None:
@@ -8936,11 +9062,18 @@ elif current_page == "Sınıflarım":
 elif current_page == "Öğretmene Sor":
     used_today = db.help_count_today(USER["id"])
     left_today = max(0, HELP_DAILY_LIMIT - used_today)
+    free_left = db.help_free_left(USER["id"], HELP_FREE_TRIAL, HELP_FREE_MONTHLY)
+    credits = db.help_credit_balance(USER["id"])
+    can_ask = left_today > 0 and (free_left + credits) > 0
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Ücretsiz hakkın", free_left)
+    k2.metric("Soru kredin", credits)
+    k3.metric("Bugün kalan", f"{left_today} / {HELP_DAILY_LIMIT}")
     a_col, b_col = st.columns([1.15, 1], gap="large")
     with a_col:
         with st.container(border=True, key="card_help_new"):
             st.markdown("#### Yeni soru gönder")
-            st.caption(f"Bugün kalan hakkın: **{left_today} / {HELP_DAILY_LIMIT}**. Fotoğrafta adını ya da yüzünü gösterme.")
+            st.caption("Önce ücretsiz hakkın, sonra soru kredin kullanılır. Fotoğrafta adını ya da yüzünü gösterme.")
             with st.form("help_form", clear_on_submit=True, border=False):
                 h_img = st.file_uploader("Sorunun fotoğrafı", type=["png", "jpg", "jpeg", "webp"], key="help_img")
                 grade_now = USER.get("grade") or GRADE_LEVELS_2027[3]
@@ -8949,18 +9082,21 @@ elif current_page == "Öğretmene Sor":
                 h_note = st.text_area("Nerede takıldın? (isteğe bağlı)", max_chars=500, height=90, key="help_note",
                                       placeholder="Örn: B şıkkını işaretledim ama cevap C çıktı, nedenini anlamadım.")
                 sent = st.form_submit_button("Öğretmene gönder", type="primary", width="stretch",
-                                             disabled=left_today == 0)
+                                             disabled=not can_ask)
             if sent:
                 if h_img is None:
                     st.error("Önce sorunun fotoğrafını ekle.")
                 else:
                     try:
                         b64, mime = compress_photo(h_img.getvalue())
-                        db.create_help_request(USER["id"], grade_now, h_branch, h_note, b64, mime, HELP_DAILY_LIMIT)
+                        db.create_help_request(USER["id"], grade_now, h_branch, h_note, b64, mime, HELP_DAILY_LIMIT,
+                                               HELP_FREE_TRIAL, HELP_FREE_MONTHLY)
                         record_activity("Öğretmene Sor", f"{h_branch} sorusu gönderildi")
                         st.success("Sorun öğretmen ekibine gitti. Cevaplanınca burada ve ana sayfanda göreceksin.")
                     except ValueError as exc:
                         st.error(str(exc))
+            if not can_ask and left_today > 0:
+                st.warning("Soru hakkın kalmadı. Aşağıdan bir soru paketi alarak devam edebilirsin.")
     with b_col:
         st.markdown("#### Nasıl işler?")
         st.markdown(
@@ -8969,6 +9105,72 @@ elif current_page == "Öğretmene Sor":
             "3. Çözüm yazılı ya da öğretmenin el yazısıyla fotoğraf olarak gelir.\n"
             "4. Anladıysan 👍, anlamadıysan 👎 ile bize bildir."
         )
+
+    st.markdown("#### Soru paketleri")
+    st.caption("Her soru ekibimizdeki bir öğretmen tarafından çözülür. Krediler süresizdir; cevaplanamayan sorunun "
+               "hakkı otomatik iade edilir.")
+    pk_cols = st.columns(len(HELP_PACKS), gap="medium")
+    for pk_col, pack in zip(pk_cols, HELP_PACKS):
+        with pk_col:
+            with st.container(border=True, key=f"card_pack_{pack['id']}"):
+                per_q = pack["price"] / pack["credits"]
+                st.markdown(
+                    f"**{pack['name']}** · <span style='color:#64748B'>{html.escape(pack['note'])}</span><br>"
+                    f"<span style='font-size:1.6rem;font-weight:800'>{pack['price']:,} ₺</span>".replace(",", ".")
+                    + f"<br><span style='color:#64748B;font-size:0.85rem'>Soru başına {per_q:.0f} ₺</span>",
+                    unsafe_allow_html=True,
+                )
+                if st.button("Satın al", key=f"buy_{pack['id']}", width="stretch",
+                             type="primary" if pack["id"] == "SP15" else "secondary"):
+                    st.session_state["help_pack_sel"] = pack["id"]
+    sel_pack = next((pk for pk in HELP_PACKS if pk["id"] == st.session_state.get("help_pack_sel")), None)
+    if sel_pack:
+        with st.container(border=True, key="card_pack_checkout"):
+            st.markdown(f"**{sel_pack['name']}** · {sel_pack['price']:,} ₺".replace(",", "."))
+            _parts = str(USER.get("name", "")).split()
+            bc1, bc2, bc3 = st.columns(3)
+            pb_name = bc1.text_input("Ödeyenin adı soyadı", value=USER.get("name", ""), key="pk_name",
+                                     help="Veli kartıyla ödüyorsa velinin adını yazın.")
+            pb_mail = bc2.text_input("E-posta", value=USER.get("email", ""), key="pk_mail")
+            pb_tc = bc3.text_input("T.C. kimlik no", max_chars=11, key="pk_tc",
+                                   help="iyzico fatura için ister; yalnızca ödeme isteğine eklenir, saklanmaz.")
+            pa1, pa2, pa3 = st.columns(3)
+            with pa1:
+                if st.button("Ödeme formunu aç", key="pk_pay", type="primary", width="stretch"):
+                    nm = pb_name.split()
+                    try:
+                        res_dict = initialize_iyzico_checkout(
+                            buyer_name=" ".join(nm[:-1]) or (nm[0] if nm else ""), buyer_surname=nm[-1] if len(nm) > 1 else "",
+                            buyer_email=pb_mail, buyer_phone="", amount_try=float(sel_pack["price"]),
+                            basket_title=f"{BRAND_NAME} - Öğretmene Sor {sel_pack['name']}", identity_number=pb_tc,
+                        )
+                    except Exception as exc:
+                        res_dict = {"status": "failure", "errorMessage": str(exc)}
+                    if res_dict.get("status") == "success" and res_dict.get("token"):
+                        db.create_payment(res_dict["token"], USER["id"], int(sel_pack["price"]), "soru_paketi",
+                                          {"kind": "help_credits", "pack": sel_pack["id"], "credits": sel_pack["credits"],
+                                           "name": f"Öğretmene Sor {sel_pack['name']}"})
+                        st.session_state["iyzico_last_response"] = res_dict
+                        st.success("Ödeme formu hazır. Ödedikten sonra 'Ödemeyi tamamladım' butonuna bas.")
+                    else:
+                        st.error(f"iyzico yanıtı: {res_dict.get('errorMessage', 'Bilinmeyen hata')}")
+            with pa2:
+                if st.button("Ödemeyi tamamladım", key="pk_verify", width="stretch",
+                             disabled=db.latest_pending_payment(USER["id"]) is None):
+                    v_status, v_msg = verify_pending_payment()
+                    if v_status == "ok":
+                        st.session_state.pop("help_pack_sel", None)
+                        st.success(v_msg)
+                        st.balloons()
+                    elif v_status == "failed":
+                        st.error(v_msg)
+                    else:
+                        st.info(v_msg)
+            with pa3:
+                if is_dev_mode() and st.button("Simülasyon: kredi ekle (geliştirici)", key="pk_sim", width="stretch"):
+                    db.add_help_credits(USER["id"], sel_pack["credits"], "simulasyon", uuid.uuid4().hex)
+                    st.rerun()
+            render_iyzico_form()
 
     st.markdown("#### Sorularım")
     mine = db.help_requests_for_student(USER["id"])
@@ -8987,7 +9189,10 @@ elif current_page == "Öğretmene Sor":
                 if hq.get("note"):
                     st.caption(f"Notun: {hq['note']}")
             with q2:
-                if hq["status"] != "cevaplandi":
+                if hq["status"] == "iade":
+                    st.warning(f"Öğretmen bu soruyu cevaplayamadı: {hq.get('reject_reason') or '—'}. "
+                               "Hakkın iade edildi; daha net bir fotoğrafla yeniden sorabilirsin.")
+                elif hq["status"] != "cevaplandi":
                     st.info("Öğretmenler sorunu inceliyor. Cevaplanınca burada görünecek.")
                 else:
                     st.caption("Öğretmenin cevabı")
@@ -9081,6 +9286,13 @@ elif current_page == "Soru Havuzu":
                         db.release_help(hq["id"], USER["id"])
                         st.session_state.pop(ans_key, None)
                         st.rerun()
+                    with st.popover("Cevaplanamıyor (hakkı iade et)"):
+                        rj = st.selectbox("Neden", ["Fotoğraf okunmuyor", "Soru eksik ya da kesik",
+                                                    "Soru birden fazla / çok uzun", "Eğitimle ilgili değil"],
+                                          key=f"rj_reason_{hq['id']}")
+                        if st.button("İade et", key=f"rj_btn_{hq['id']}", type="primary"):
+                            db.reject_help(hq["id"], USER["id"], rj)
+                            st.rerun()
 
     with t_pool:
         all_branches = sorted({b for g in GRADE_LEVELS_2027 for b in get_branches_for_grade_2027(g)})
@@ -9128,15 +9340,30 @@ elif current_page == "Ekip Raporu":
         st.info("Bu dönemde cevaplanan soru yok.")
     else:
         table = [{"Öğretmen": g["name"], "E-posta": g["email"], "Cevap": g["answered"],
+                  "Ödenecek (₺)": g["answered"] * HELP_SOLVER_PAY,
                   "Ortanca süre (dk)": g["median_minutes"], "👍": g["up"], "👎": g["down"]} for g in stats]
         st.dataframe(table, width="stretch", hide_index=True)
         csv_buf = io.StringIO()
-        csv_buf.write("Öğretmen;E-posta;Cevap;Ortanca süre (dk);Anladım;Anlamadım\n")
+        csv_buf.write("Öğretmen;E-posta;Cevap;Ödenecek (TL);Ortanca süre (dk);Anladım;Anlamadım\n")
         for g in stats:
-            csv_buf.write(f"{g['name']};{g['email']};{g['answered']};{g['median_minutes'] or ''};{g['up']};{g['down']}\n")
+            csv_buf.write(f"{g['name']};{g['email']};{g['answered']};{g['answered'] * HELP_SOLVER_PAY};"
+                          f"{g['median_minutes'] or ''};{g['up']};{g['down']}\n")
         st.download_button("Ödeme listesi olarak indir (Excel'de açılır)", csv_buf.getvalue().encode("utf-8-sig"),
                            file_name=f"cozum_ekibi_{m_sel.strftime('%Y_%m')}.csv", mime="text/csv",
                            icon=":material/download:")
+    pays = [p_ for p_ in db.payments_between(m_sel.isoformat(), m_end.isoformat())
+            if p_["plan"].get("kind") == "help_credits"]
+    revenue = sum(int(p_["amount"]) for p_ in pays)
+    cost = total * HELP_SOLVER_PAY
+    net_rev = revenue / 1.20 * (1 - 0.035)
+    st.markdown("##### Bu dönemin özeti")
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("Soru paketi satışı", f"{revenue:,} ₺".replace(",", "."), f"{len(pays)} satış", delta_color="off")
+    e2.metric("KDV ve komisyon sonrası", f"{net_rev:,.0f} ₺".replace(",", "."))
+    e3.metric("Ekip ödemesi", f"{cost:,} ₺".replace(",", "."))
+    e4.metric("Fark", f"{net_rev - cost:,.0f} ₺".replace(",", "."))
+    st.caption(f"Ekip ödemesi = cevap sayısı × {HELP_SOLVER_PAY} ₺. KDV %20, ödeme komisyonu ~%3,5 varsayıldı; "
+               "kesin rakamlar için muhasebecinize danışın. Satış ile cevap aynı ayda olmayabilir.")
     st.caption("Ekibe öğretmen eklemek için Streamlit Secrets'taki [ekip] bölümüne e-posta adresini yazın; "
                "o kişi bu adresle öğretmen olarak kayıt olmalıdır.")
 
