@@ -6178,6 +6178,20 @@ LANDING_CSS = """
 .lp-kpi small { display: block; line-height: 1.3; margin-top: 0.15rem; }
 .lp-kpi b { line-height: 1.2; }
 .st-key-lp_nav_login button p, .st-key-lp_nav_trial button p { font-size: 0.92rem; }
+
+/* Üst menü hizası: bağlantılar ve butonlar aynı yükseklikte, dikey ortalı */
+.st-key-lp_navbar [data-testid="stHorizontalBlock"] { align-items: center !important; }
+.st-key-lp_navbar [data-testid="stElementContainer"], .st-key-lp_navbar [data-testid="stMarkdownContainer"],
+.st-key-lp_navbar .stMarkdown { margin: 0 !important; }
+.st-key-lp_navbar .lp-nav { min-height: 2.6rem; }
+.st-key-lp_navbar button { min-height: 2.6rem !important; height: 2.6rem; padding-top: 0 !important; padding-bottom: 0 !important; }
+.st-key-lp_theme_toggle button { border: 0 !important; background: transparent !important; color: #475569 !important; }
+.st-key-lp_theme_toggle button:hover { background: #F1F5F9 !important; color: #0F172A !important; }
+"""
+
+UI_THEME_CSS_LANDING = """
+html { filter: invert(0.9) hue-rotate(180deg); background: #0B0F19; }
+img, video, iframe, picture { filter: invert(1) hue-rotate(180deg); }
 """
 
 LP_PENCIL_SVG = (
@@ -6322,11 +6336,13 @@ def render_landing() -> None:
         unsafe_allow_html=True,
     )
     demo_link = _demo_mailto()
+    if st.session_state.get("lp_theme") == "gece":
+        st.markdown(f"<style>{UI_THEME_CSS_LANDING}</style>", unsafe_allow_html=True)
     brand_delay = st.session_state.setdefault("_lp_brand_delay", "0.25s")
 
     # ---------- Üst menü ----------
     with st.container(key="lp_navbar"):
-        nv_l, nv_r1, nv_r2 = st.columns([5, 0.9, 1.25], vertical_alignment="center")
+        nv_l, nv_t, nv_r1, nv_r2 = st.columns([5, 0.42, 0.9, 1.25], vertical_alignment="center")
         with nv_l:
             st.markdown(
                 f"""
@@ -6343,6 +6359,12 @@ def render_landing() -> None:
                 """,
                 unsafe_allow_html=True,
             )
+        with nv_t:
+            is_night = st.session_state.get("lp_theme") == "gece"
+            if st.button(":material/light_mode:" if is_night else ":material/dark_mode:", key="lp_theme_toggle",
+                         help="Açık temaya geç" if is_night else "Gece moduna geç", width="stretch"):
+                st.session_state["lp_theme"] = "acik" if is_night else "gece"
+                st.rerun()
         with nv_r1:
             if st.button("Giriş yap", key="lp_nav_login", width="stretch"):
                 st.session_state["lp_auth_mode"] = "login"
