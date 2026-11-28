@@ -2897,6 +2897,8 @@ def is_team_admin(user: Optional[Dict[str, Any]]) -> bool:
 
 # Yönetici listesindeki hesapların rolünün önüne yazılan unvan (ör. "Kurucu / Öğretmen")
 ADMIN_TITLE = "Kurucu"
+# True iken yönetici (kurucu) hesaplarına tüm öğretmen rozetleri verilir
+FOUNDER_ALL_BADGES = True
 
 
 def role_label(user: Optional[Dict[str, Any]]) -> str:
@@ -5309,6 +5311,10 @@ def render_badge_grid(earned: Dict[str, str]) -> None:
 
 def render_teacher_badges(teacher_id: int, compact: bool = False) -> None:
     """Öğretmen rozetleri: kazanılanlar renkli, kazanılmayanlar gri ve ilerlemesiyle."""
+    _owner = db.get_user(teacher_id)
+    if FOUNDER_ALL_BADGES and is_team_admin(_owner):
+        for code in gamify.TEACHER_BADGES:
+            db.award_badge(teacher_id, code)
     for code in db.award_teacher_badges(teacher_id):
         st.toast(f"Yeni rozet: {gamify.TEACHER_BADGES[code][0]}", icon=":material/military_tech:")
     status = db.teacher_badge_status(teacher_id)
