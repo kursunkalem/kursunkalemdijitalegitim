@@ -233,6 +233,52 @@ CREATE TABLE IF NOT EXISTS lesson_videos (
     url TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS topic_levels (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    branch TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    grade TEXT,
+    level TEXT NOT NULL,
+    accuracy REAL NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, branch, outcome)
+);
+CREATE TABLE IF NOT EXISTS student_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    from_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coach_profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    branches TEXT,
+    grades TEXT,
+    capacity INTEGER NOT NULL DEFAULT 20,
+    active INTEGER NOT NULL DEFAULT 1,
+    bio TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coach_assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    started_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS coach_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    week TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (student_id, coach_id, week)
+);
 CREATE TABLE IF NOT EXISTS class_lessons (
     class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
@@ -250,13 +296,16 @@ def _now() -> str:
 _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "classes",
            "class_members", "assignments", "submissions", "payments", "report_log",
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
-           "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons"]
+           "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
+           "topic_levels", "student_items", "coach_profiles", "coach_assignments", "coach_notes"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
                ("help_requests", "source", "TEXT"),
                ("help_requests", "reject_reason", "TEXT"),
-               ("classes", "stars_public", "INTEGER")]
+               ("classes", "stars_public", "INTEGER"),
+               ("lessons", "seviye", "TEXT"),
+               ("lesson_videos", "seviye", "TEXT")]
 
 # Şema her değiştiğinde bu değer değişir; uygulama bunu görünce tabloları yeniden kontrol eder
 SCHEMA_VERSION = hashlib.sha1((_SCHEMA_SQLITE + repr(_MIGRATIONS)).encode("utf-8")).hexdigest()[:12]
@@ -701,14 +750,14 @@ def student_classes(user_id: int) -> List[Dict[str, Any]]:
 # class_lessons: öğretmenin onaylı dersini ya da videosunu sınıfıyla paylaşması (kind: 'ders' | 'video')
 # ------------------------------------------------------------------------------
 def save_lesson(owner_id: int, title: str, scenes: List[Dict[str, Any]], grade: str = "", branch: str = "",
-                outcome: str = "", status: str = "taslak") -> int:
+                outcome: str = "", status: str = "taslak", seviye: str = "") -> int:
     if status not in ("kisisel", "taslak", "onayli"):
         raise ValueError("Geçersiz ders durumu.")
     return _insert_id(
-        "INSERT INTO lessons (owner_id, title, grade, branch, outcome, scenes_json, status, created_at, approved_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO lessons (owner_id, title, grade, branch, outcome, scenes_json, status, created_at, approved_at, seviye) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
         (owner_id, (title or "Ders").strip()[:160], grade, branch, outcome, json.dumps(scenes, ensure_ascii=False),
-         status, _now(), _now() if status == "onayli" else None),
+         status, _now(), _now() if status == "onayli" else None, seviye if seviye in LEVELS else None),
     )
 
 
@@ -746,15 +795,16 @@ def delete_lesson(owner_id: int, lesson_id: int) -> None:
         _x("DELETE FROM class_lessons WHERE kind = 'ders' AND item_id = ?", (lesson_id,))
 
 
-def add_lesson_video(owner_id: int, title: str, url: str, grade: str = "", branch: str = "", outcome: str = "") -> int:
+def add_lesson_video(owner_id: int, title: str, url: str, grade: str = "", branch: str = "", outcome: str = "",
+                     seviye: str = "") -> int:
     if not (title or "").strip():
         raise ValueError("Videoya bir başlık yazın.")
     clean = clean_video_url(url)
     if not clean:
         raise ValueError("Video bağlantısını yazın.")
     return _insert_id(
-        "INSERT INTO lesson_videos (owner_id, title, grade, branch, outcome, url, created_at) VALUES (?,?,?,?,?,?,?)",
-        (owner_id, title.strip()[:160], grade, branch, outcome, clean, _now()),
+        "INSERT INTO lesson_videos (owner_id, title, grade, branch, outcome, url, created_at, seviye) VALUES (?,?,?,?,?,?,?,?)",
+        (owner_id, title.strip()[:160], grade, branch, outcome, clean, _now(), seviye if seviye in LEVELS else None),
     )
 
 
@@ -820,7 +870,240 @@ def can_view_lesson(user_id: int, lesson: Optional[Dict[str, Any]]) -> bool:
         return False
     if int(lesson["owner_id"]) == int(user_id):
         return True
+    if _q("SELECT id FROM student_items WHERE student_id = ? AND kind = 'ders' AND item_id = ?", (user_id, lesson["id"]), one=True):
+        return True
     return any(int(l["id"]) == int(lesson["id"]) for l in student_shared_lessons(user_id))
+
+
+# ------------------------------------------------------------------------------
+# Seviye: konu bazında Temel / Orta / İleri (çocuğa değil konuya verilir)
+# ------------------------------------------------------------------------------
+LEVELS = ("temel", "orta", "ileri")
+LEVEL_LABELS = {"temel": "Temel", "orta": "Orta", "ileri": "İleri"}
+LEVEL_COLORS = {"temel": "#F97316", "orta": "#2563EB", "ileri": "#16A34A"}
+
+
+def level_for(accuracy: float) -> str:
+    acc = float(accuracy or 0)
+    return "temel" if acc < 50 else "orta" if acc < 80 else "ileri"
+
+
+def save_topic_level(user_id: int, grade: str, branch: str, outcome: str, accuracy: float, n: int) -> str:
+    lvl = level_for(accuracy)
+    _x(
+        "INSERT INTO topic_levels (user_id, branch, outcome, grade, level, accuracy, n, updated_at) VALUES (?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(user_id, branch, outcome) DO UPDATE SET grade = excluded.grade, level = excluded.level, "
+        "accuracy = excluded.accuracy, n = excluded.n, updated_at = excluded.updated_at",
+        (user_id, (branch or "").strip(), (outcome or "").strip()[:300], grade, lvl, round(float(accuracy), 1), int(n), _now()),
+    )
+    return lvl
+
+
+def student_levels(student_id: int) -> List[Dict[str, Any]]:
+    """Seviye testleri ve öğretmen ödevlerinden birleşik konu seviyeleri; en zayıftan güçlüye."""
+    merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in _q("SELECT branch, outcome, accuracy, n, updated_at FROM topic_levels WHERE user_id = ?", (student_id,)):
+        merged[(r["branch"], r["outcome"])] = {"branch": r["branch"], "outcome": r["outcome"], "acc_sum": float(r["accuracy"]) * max(1, int(r["n"])),
+                                               "n": max(1, int(r["n"])), "source": "Seviye testi"}
+    for o in student_xray(student_id)["outcomes"]:
+        key = (o["branch"], o["outcome"])
+        weight = max(1, int(o["n"])) * 5  # bir ödev ~5 soru sayılır
+        if key in merged:
+            merged[key]["acc_sum"] += float(o["acc"]) * weight
+            merged[key]["n"] += weight
+            merged[key]["source"] = "Seviye testi ve ödevler"
+        else:
+            merged[key] = {"branch": o["branch"], "outcome": o["outcome"], "acc_sum": float(o["acc"]) * weight,
+                           "n": weight, "source": "Ödevler"}
+    out = []
+    for m in merged.values():
+        acc = round(m["acc_sum"] / m["n"], 1)
+        out.append({"branch": m["branch"], "outcome": m["outcome"], "accuracy": acc, "level": level_for(acc),
+                    "n": m["n"], "source": m["source"]})
+    out.sort(key=lambda x: (x["accuracy"], x["outcome"]))
+    return out
+
+
+def class_outcome_levels(class_id: int, outcome: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Bir kazanımda sınıftaki öğrencileri ödev sonuçlarına göre seviye gruplarına ayırır."""
+    rows = _q(
+        "SELECT u.id, u.name, AVG(s.accuracy) AS acc FROM submissions s JOIN assignments a ON a.id = s.assignment_id "
+        "JOIN users u ON u.id = s.user_id WHERE a.class_id = ? AND COALESCE(NULLIF(a.outcome, ''), a.title) = ? "
+        "GROUP BY u.id, u.name ORDER BY acc",
+        (class_id, outcome),
+    )
+    groups: Dict[str, List[Dict[str, Any]]] = {lv: [] for lv in LEVELS}
+    for r in rows:
+        acc = round(float(r["acc"]), 1)
+        groups[level_for(acc)].append({"id": r["id"], "name": r["name"], "accuracy": acc})
+    return groups
+
+
+# ------------------------------------------------------------------------------
+# Öğrenciye özel gönderilen ders/video (sınıf öğretmeni seviye grubuna ya da koç öğrencisine)
+# ------------------------------------------------------------------------------
+def _owns_item(owner_id: int, kind: str, item_id: int) -> bool:
+    if kind == "ders":
+        return bool(_q("SELECT id FROM lessons WHERE id = ? AND owner_id = ? AND status = 'onayli'", (item_id, owner_id), one=True))
+    if kind == "video":
+        return bool(_q("SELECT id FROM lesson_videos WHERE id = ? AND owner_id = ?", (item_id, owner_id), one=True))
+    return False
+
+
+def _can_reach_student(from_id: int, student_id: int) -> bool:
+    if active_coach_assignment(student_id, coach_id=from_id):
+        return True
+    return bool(_q("SELECT 1 AS ok FROM class_members m JOIN classes c ON c.id = m.class_id "
+                   "WHERE m.user_id = ? AND c.teacher_id = ?", (student_id, from_id), one=True))
+
+
+def send_item_to_students(from_id: int, student_ids: List[int], kind: str, item_id: int, note: str = "") -> int:
+    if not _owns_item(from_id, kind, item_id):
+        raise ValueError("Yalnızca onayladığınız dersleri ve kendi videolarınızı gönderebilirsiniz.")
+    sent = 0
+    for sid in dict.fromkeys(int(x) for x in student_ids):
+        if not _can_reach_student(from_id, sid):
+            continue
+        if _q("SELECT id FROM student_items WHERE student_id = ? AND kind = ? AND item_id = ?", (sid, kind, item_id), one=True):
+            continue
+        _x("INSERT INTO student_items (student_id, from_id, kind, item_id, note, created_at) VALUES (?,?,?,?,?,?)",
+           (sid, from_id, kind, item_id, (note or "").strip()[:300], _now()))
+        sent += 1
+    return sent
+
+
+def student_received_items(student_id: int) -> List[Dict[str, Any]]:
+    rows = _q(
+        "SELECT si.*, u.name AS from_name, COALESCE(l.title, v.title) AS title, COALESCE(l.seviye, v.seviye) AS seviye, "
+        "COALESCE(l.outcome, v.outcome) AS outcome, v.url AS url FROM student_items si JOIN users u ON u.id = si.from_id "
+        "LEFT JOIN lessons l ON si.kind = 'ders' AND l.id = si.item_id "
+        "LEFT JOIN lesson_videos v ON si.kind = 'video' AND v.id = si.item_id "
+        "WHERE si.student_id = ? ORDER BY si.id DESC",
+        (student_id,),
+    )
+    return [r for r in rows if r.get("title")]
+
+
+# ------------------------------------------------------------------------------
+# Koç öğretmen: haftalık takip; her koç en fazla 'capacity' öğrenciye bakar
+# ------------------------------------------------------------------------------
+COACH_DEFAULT_CAPACITY = 20
+
+
+def _split_list(text: Optional[str]) -> List[str]:
+    return [x.strip() for x in str(text or "").split("|") if x.strip()]
+
+
+def coach_profile(user_id: int) -> Optional[Dict[str, Any]]:
+    row = _q("SELECT * FROM coach_profiles WHERE user_id = ?", (user_id,), one=True)
+    if row:
+        row["branch_list"] = _split_list(row.get("branches"))
+        row["grade_list"] = _split_list(row.get("grades"))
+    return row
+
+
+def save_coach_profile(user_id: int, branches: List[str], grades: List[str], capacity: int, active: bool, bio: str) -> None:
+    cap = max(1, min(int(capacity or COACH_DEFAULT_CAPACITY), 60))
+    _x(
+        "INSERT INTO coach_profiles (user_id, branches, grades, capacity, active, bio, updated_at) VALUES (?,?,?,?,?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET branches = excluded.branches, grades = excluded.grades, capacity = excluded.capacity, "
+        "active = excluded.active, bio = excluded.bio, updated_at = excluded.updated_at",
+        (user_id, "|".join(branches), "|".join(grades), cap, 1 if active else 0, (bio or "").strip()[:400], _now()),
+    )
+
+
+def coach_load(coach_id: int) -> int:
+    row = _q("SELECT COUNT(*) AS n FROM coach_assignments WHERE coach_id = ? AND active = 1 AND ends_at >= ?",
+             (coach_id, _now()), one=True)
+    return int(row["n"]) if row else 0
+
+
+def active_coach_assignment(student_id: int, coach_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    extra, params = ("", ()) if coach_id is None else (" AND a.coach_id = ?", (coach_id,))
+    return _q(
+        "SELECT a.*, u.name AS coach_name, p.bio AS coach_bio, p.branches AS coach_branches FROM coach_assignments a "
+        "JOIN users u ON u.id = a.coach_id LEFT JOIN coach_profiles p ON p.user_id = a.coach_id "
+        "WHERE a.student_id = ? AND a.active = 1 AND a.ends_at >= ?" + extra + " ORDER BY a.id DESC",
+        (student_id, _now(), *params), one=True,
+    )
+
+
+def pick_coach(branch: str = "", grade: str = "") -> Optional[int]:
+    """Branşı ve sınıf düzeyi uyan, kapasitesi dolmamış en az yüklü koç."""
+    best: Optional[Tuple[int, int, int]] = None
+    for p in _q("SELECT * FROM coach_profiles WHERE active = 1"):
+        branches, grades = _split_list(p.get("branches")), _split_list(p.get("grades"))
+        if branch and branches and branch not in branches:
+            continue
+        if grade and grades and grade not in grades:
+            continue
+        load = coach_load(int(p["user_id"]))
+        if load >= int(p["capacity"]):
+            continue
+        cand = (load, -int(p["capacity"]), int(p["user_id"]))
+        if best is None or cand < best:
+            best = cand
+    return best[2] if best else None
+
+
+def assign_coach(student_id: int, ends_at: str, branch: str = "", grade: str = "", coach_id: Optional[int] = None) -> Dict[str, Any]:
+    """Öğrenciye koç atar; zaten koçu varsa süresini uzatır. Uygun koç yoksa ValueError."""
+    current = active_coach_assignment(student_id)
+    if current and (coach_id is None or int(current["coach_id"]) == int(coach_id)):
+        if ends_at > current["ends_at"]:
+            _x("UPDATE coach_assignments SET ends_at = ? WHERE id = ?", (ends_at, current["id"]))
+        return active_coach_assignment(student_id)
+    if coach_id is None:
+        coach_id = pick_coach(branch, grade) or pick_coach("", grade) or pick_coach("", "")
+    if coach_id is None:
+        raise ValueError("Şu an boşta koç öğretmen yok; ilk boşalan koç atanacak.")
+    prof = coach_profile(int(coach_id))
+    if not prof:
+        raise ValueError("Bu kişinin koç profili yok.")
+    if coach_load(int(coach_id)) >= int(prof["capacity"]):
+        raise ValueError("Bu koçun kapasitesi dolu.")
+    if current:
+        _x("UPDATE coach_assignments SET active = 0 WHERE id = ?", (current["id"],))
+    _x("INSERT INTO coach_assignments (student_id, coach_id, started_at, ends_at, active) VALUES (?,?,?,?,1)",
+       (student_id, int(coach_id), _now(), ends_at))
+    return active_coach_assignment(student_id)
+
+
+def end_coaching(student_id: int) -> None:
+    _x("UPDATE coach_assignments SET active = 0 WHERE student_id = ? AND active = 1", (student_id,))
+
+
+def coach_students(coach_id: int) -> List[Dict[str, Any]]:
+    return _q(
+        "SELECT a.id AS assignment_id, a.started_at, a.ends_at, u.id, u.name, u.grade FROM coach_assignments a "
+        "JOIN users u ON u.id = a.student_id WHERE a.coach_id = ? AND a.active = 1 AND a.ends_at >= ? ORDER BY u.name",
+        (coach_id, _now()),
+    )
+
+
+def save_coach_note(coach_id: int, student_id: int, week: str, note: str) -> None:
+    if not active_coach_assignment(student_id, coach_id=coach_id):
+        raise ValueError("Bu öğrencinin koçu değilsiniz.")
+    text = (note or "").strip()
+    if len(text) < 10:
+        raise ValueError("Not en az birkaç cümle olmalı.")
+    _x(
+        "INSERT INTO coach_notes (student_id, coach_id, week, note, created_at) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(student_id, coach_id, week) DO UPDATE SET note = excluded.note, created_at = excluded.created_at",
+        (student_id, coach_id, week, text[:2000], _now()),
+    )
+
+
+def coach_notes_for_student(student_id: int, limit: int = 12) -> List[Dict[str, Any]]:
+    return _q("SELECT n.*, u.name AS coach_name FROM coach_notes n JOIN users u ON u.id = n.coach_id "
+              "WHERE n.student_id = ? ORDER BY n.week DESC, n.id DESC LIMIT ?", (student_id, limit))
+
+
+def coach_overview() -> List[Dict[str, Any]]:
+    rows = _q("SELECT p.*, u.name, u.email FROM coach_profiles p JOIN users u ON u.id = p.user_id ORDER BY u.name")
+    for r in rows:
+        r["load"] = coach_load(int(r["user_id"]))
+    return rows
 
 
 def short_name(full_name: str) -> str:
@@ -1560,6 +1843,27 @@ db = SimpleNamespace(
     class_members=class_members,
     class_overview=class_overview,
     class_stars=class_stars,
+    LEVELS=LEVELS,
+    LEVEL_LABELS=LEVEL_LABELS,
+    LEVEL_COLORS=LEVEL_COLORS,
+    COACH_DEFAULT_CAPACITY=COACH_DEFAULT_CAPACITY,
+    level_for=level_for,
+    save_topic_level=save_topic_level,
+    student_levels=student_levels,
+    class_outcome_levels=class_outcome_levels,
+    send_item_to_students=send_item_to_students,
+    student_received_items=student_received_items,
+    coach_profile=coach_profile,
+    save_coach_profile=save_coach_profile,
+    coach_load=coach_load,
+    active_coach_assignment=active_coach_assignment,
+    pick_coach=pick_coach,
+    assign_coach=assign_coach,
+    end_coaching=end_coaching,
+    coach_students=coach_students,
+    save_coach_note=save_coach_note,
+    coach_notes_for_student=coach_notes_for_student,
+    coach_overview=coach_overview,
     save_lesson=save_lesson,
     get_lesson=get_lesson,
     owner_lessons=owner_lessons,
@@ -2257,6 +2561,8 @@ LANDING_TEAM: List[Dict[str, str]] = []
 PAGES = [
     "Ana Sayfa",
     "Animasyonlu Ders",
+    "Seviyem",
+    "Koç Paneli",
     "Soru & Redaksiyon Fabrikası",
     "Öğrenci Portalı & Çözüm",
     "Dijimentor",
@@ -2276,7 +2582,7 @@ PAGES = [
 # Hangi rol hangi sayfaları görür
 ROLE_PAGES: Dict[str, List[str]] = {
     "ogrenci": [
-        "Ana Sayfa", "Animasyonlu Ders", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
+        "Ana Sayfa", "Animasyonlu Ders", "Seviyem", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
         "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
     "veli": ["Ana Sayfa", "Veli Takip Paneli", "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler"],
@@ -2317,6 +2623,16 @@ def _team_emails(key: str) -> set:
 
 def is_team_admin(user: Optional[Dict[str, Any]]) -> bool:
     return bool(user) and user["email"].lower() in _team_emails("yoneticiler")
+
+
+def is_coach(user: Optional[Dict[str, Any]]) -> bool:
+    """Koç öğretmenler: Secrets [ekip] 'koclar' listesi; liste yoksa çözüm ekibi ve yöneticiler."""
+    if not user:
+        return False
+    koclar = _team_emails("koclar")
+    if koclar:
+        return user["email"].lower() in koclar or is_team_admin(user)
+    return is_solver(user)
 
 
 def is_solver(user: Optional[Dict[str, Any]]) -> bool:
@@ -2386,6 +2702,14 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
     "Sınıflarım": (
         "Sınıflarım, Ödevler & Sınıf Analizi",
         "Sınıf oluşturun, öğrencileri kodla davet edin, test atayın ve kazanım bazlı sınıf karşılaştırmasını görün.",
+    ),
+    "Seviyem": (
+        "Seviyem & Koçum",
+        "Konu konu seviyen (Temel / Orta / İleri), sana özel çalışma listesi ve koç öğretmeninin haftalık notları.",
+    ),
+    "Koç Paneli": (
+        "Koç Paneli",
+        "Öğrencilerinizin haftalık durumu ve konu seviyeleri; haftalık not yazın, seviyeye uygun ders ve video gönderin.",
     ),
     "Animasyonlu Ders": (
         "Animasyonlu Ders Anlatımı",
@@ -2470,6 +2794,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
     (None, [("Ana Sayfa", "Ana Sayfa", ":material/home:")]),
     ("Modüller", [
         ("Animasyonlu Ders", "Animasyonlu Ders", ":material/smart_display:"),
+        ("Seviyem", "Seviyem & Koçum", ":material/insights:"),
         ("Soru & Redaksiyon Fabrikası", "Soru & Redaksiyon", ":material/edit_note:"),
         ("Soru Bankam", "Soru Bankam", ":material/inventory_2:"),
         ("Öğrenci Portalı & Çözüm", "Öğrenci Portalı", ":material/quiz:"),
@@ -2484,6 +2809,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
         ("B2B Lisans & Kurum", "B2B Lisans & Kurum", ":material/apartment:"),
     ]),
     ("Çözüm Ekibi", [
+        ("Koç Paneli", "Koç Paneli", ":material/school:"),
         ("Soru Havuzu", "Soru Havuzu", ":material/inbox:"),
         ("Ekip Raporu", "Ekip Raporu", ":material/payments:"),
     ]),
@@ -4794,6 +5120,7 @@ def get_bag_summary() -> Dict[str, Any]:
         "coach_quota": total_coach_quota,
         "total_count": total_count,
         "entries": entries,
+        "has_coaching": any(e["tier"]["id"] == "kocluk" for e in entries),
     }
 
 
@@ -4854,8 +5181,15 @@ def activate_plan(summary: Dict[str, Any], billing_cycle: str) -> None:
         "started_at": now.isoformat(timespec="seconds"),
         "period_start": now.isoformat(timespec="seconds"),
         "expires_at": (now + timedelta(days=30 * months)).isoformat(timespec="seconds"),
+        "has_coaching": bool(summary.get("has_coaching")),
     }
     sync_plan_quotas(st.session_state["active_plan"], reset_usage=True)
+    if st.session_state["active_plan"]["has_coaching"] and current_user_id():
+        try:
+            db.assign_coach(current_user_id(), st.session_state["active_plan"]["expires_at"], "",
+                            (current_user() or {}).get("grade") or "")
+        except ValueError:
+            pass  # boşta koç yoksa Seviyem > Koçum sekmesi açıldığında tekrar denenir
 
 
 def sync_plan_quotas(summary: Dict[str, Any], reset_usage: bool = False) -> None:
@@ -6038,7 +6372,8 @@ Verilerinizi yalnızca hizmeti sunmak için gereken ölçüde, aşağıdaki alı
 | Alıcı | Aktarılan veri | Amaç |
 | --- | --- | --- |
 | iyzico Ödeme Hizmetleri A.Ş. | Ad soyad, e-posta, T.C. kimlik no, IP adresi, ödeme tutarı | Ödemenin alınması ve doğrulanması |
-| Bağlı veli | Öğrencinin çalışma özeti, deneme sonuçları, rozetleri | Veli takibi (öğrencinin paylaştığı bağlantı koduyla) |
+| Bağlı veli | Öğrencinin çalışma özeti, deneme sonuçları, rozetleri, konu seviyeleri, koç öğretmenin haftalık notları | Veli takibi (öğrencinin paylaştığı bağlantı koduyla) |
+| Koç öğretmen (yalnızca Koçlu Takip paketinde ya da kurumun atamasında) | Öğrencinin adı, sınıfı, çalışma özeti, konu seviyeleri | Haftalık takip, geri bildirim notu ve seviyeye uygun içerik gönderimi; koçluk bitince erişim sona erer |
 | Sınıfın öğretmeni | Öğrencinin adı, ödev sonuçları, haftalık çözülen soru sayısı | Ödev ve sınıf takibi (öğrencinin katıldığı sınıf için) |
 | Çözüm ekibindeki öğretmenler | Öğrencinin adı ve soyadının baş harfi, sınıf düzeyi, gönderdiği soru fotoğrafı ve notu | "Öğretmene Sor" sorusunun cevaplanması |
 | Yetkili kamu kurum ve kuruluşları | Talep edilen veriler | Hukuki yükümlülük |
@@ -6904,6 +7239,10 @@ LANDING_FAQ: List[Tuple[str, str]] = [
      "yazılır, önemli yer vurgulanır, anlatım tarayıcının Türkçe sesiyle okunur ve ders mini bir soruyla biter. Video dosyası "
      "indirilmez, ders sayfada oynar. Öğretmen dersi izleyip düzeltir, onayladığını sınıfıyla paylaşır; kendi video "
      "bağlantılarını da aynı yere ekleyebilir. Yapay zekâ hata yapabileceği için öğretmen onaylı dersler ayrıca işaretlenir."),
+    ("Seviye nasıl belirleniyor?",
+     "Öğrenci bir kazanımda kolaydan zora 6 soruluk kısa bir test çözer; zor soruları bilmek daha çok sayılır. Sonuca göre o "
+     "konudaki seviyesi Temel, Orta ya da İleri olur ve öğretmenin ödevleri çözüldükçe güncellenir. Seviye çocuğa değil konuya "
+     "verilir; veli ekranında çocuğunuz 'zayıf' diye etiketlenmez."),
     ("Veli olarak ne görürüm?",
      "Ücretsiz veli hesabı açıp çocuğunuzun Profil sayfasındaki 6 haneli bağlantı koduyla hesapları eşleştirirsiniz. "
      "Çalışma günlerini, çözülen soru sayısını, doğru-yanlış dağılımını ve zorlandığı kazanımları görürsünüz; "
@@ -7011,33 +7350,33 @@ def _lp_app_window() -> str:
 # ==============================================================================
 LESSON_QUOTA_COST = 2  # bir ders üretimi kaç soru hakkı harcar
 LESSON_SCENE_TYPES = {
-    "giris": "Giriş", "kavram": "Kavram", "adim": "Adım adım", "kural": "Kural",
-    "ornek": "Örnek", "ozet": "Özet", "soru": "Sıra sende",
+    "giris": "Giriş", "kavram": "Kavram", "adim": "Adım Adım", "kural": "Kural",
+    "ornek": "Örnek", "ozet": "Özet", "soru": "Sıra Sende",
 }
 
 SAMPLE_LESSON: Dict[str, Any] = {
     "baslik": "Üslü İfadelerde Çarpma",
     "sinif": "8. Sınıf · Matematik",
     "sahneler": [
-        {"tur": "giris", "baslik": "Bugünün sorusu",
+        {"tur": "giris", "baslik": "Bugünün Sorusu",
          "anlatim": "Merhaba! Bugün tabanları aynı olan üslü ifadeleri nasıl çarptığımızı öğreneceğiz. İki üssü beş çarpı iki üssü üç kaç eder?",
          "satirlar": ["2^5 · 2^3 = ?"], "vurgu": "Tabanlar aynıysa işimiz çok kolay!"},
-        {"tur": "kavram", "baslik": "Üs ne demek?",
+        {"tur": "kavram", "baslik": "Üs Ne Demek?",
          "anlatim": "Üs, tabanın kendisiyle kaç kez çarpılacağını gösterir. İki üssü üç, ikiyi üç kez çarpmak demektir; sonuç sekizdir.",
          "satirlar": ["2^3 = 2 · 2 · 2", "Taban: 2    Üs: 3", "2^3 = 8"], "vurgu": ""},
-        {"tur": "adim", "baslik": "Açarak görelim",
+        {"tur": "adim", "baslik": "Açarak Görelim",
          "anlatim": "İkinin beşinci ve üçüncü kuvvetlerini açalım. Toplam sekiz tane iki çarpılıyor. Yani sonuç iki üssü sekiz.",
          "satirlar": ["2^5 · 2^3", "= (2·2·2·2·2) · (2·2·2)", "= 8 tane 2'nin çarpımı", "= 2^8"], "vurgu": "5 + 3 = 8"},
         {"tur": "kural", "baslik": "Kuralımız",
          "anlatim": "Buradan kuralımız çıkıyor: tabanlar aynıysa üsleri toplarız. Dikkat, üsler çarpılmaz, toplanır!",
          "satirlar": ["a^m · a^n = a^(m+n)", "Tabanlar aynı → üsler toplanır"], "vurgu": "Üsler çarpılmaz, toplanır!"},
-        {"tur": "ornek", "baslik": "Bir örnek daha",
+        {"tur": "ornek", "baslik": "Bir Örnek Daha",
          "anlatim": "Üç üssü dört çarpı üç üssü iki. Tabanlar aynı, üsleri topluyoruz: dört artı iki altı. Üç üssü altı, yedi yüz yirmi dokuz eder.",
          "satirlar": ["3^4 · 3^2", "= 3^(4+2)", "= 3^6", "= 729"], "vurgu": ""},
-        {"tur": "ozet", "baslik": "Aklında kalsın",
+        {"tur": "ozet", "baslik": "Aklında Kalsın",
          "anlatim": "Özetleyelim: taban aynıysa üsleri topla. Tabanlar farklıysa bu kural geçerli değil.",
          "satirlar": ["Aynı taban → üsleri topla", "Farklı taban → bu kural geçmez"], "vurgu": "a^m · a^n = a^(m+n)"},
-        {"tur": "soru", "baslik": "Sıra sende",
+        {"tur": "soru", "baslik": "Sıra Sende",
          "anlatim": "Şimdi sıra sende. Beş üssü iki çarpı beş üssü dört işleminin sonucu hangisidir?",
          "satirlar": [], "vurgu": "",
          "soru": {"metin": "5^2 · 5^4 işleminin sonucu hangisidir?", "secenekler": ["5^6", "5^8", "25^6", "10^6"],
@@ -7051,10 +7390,20 @@ LESSON_SYSTEM_PROMPT = (
     "markdown ya da kod bloğu yazmazsın."
 )
 
+LESSON_LEVEL_HINTS = {
+    "temel": "Seviye: TEMEL. Öğrenci bu konuda zorlanıyor. Konuyu sıfırdan, çok küçük adımlarla, günlük hayattan örnekle anlat; "
+             "terimleri açıkla; soru kolay olsun.",
+    "orta": "Seviye: ORTA. Öğrenci temeli biliyor. Kısa bir hatırlatma yap, standart örnekler çöz, en sık yapılan hataları göster; "
+            "soru orta zorlukta olsun.",
+    "ileri": "Seviye: İLERİ. Öğrenci konuya hâkim. Hatırlatmayı çok kısa tut; yeni nesil (LGS/YKS tipi), çok adımlı ve muhakeme "
+             "isteyen örneklere odaklan; soru zor olsun.",
+}
+
 LESSON_PROMPT_TEMPLATE = """Sınıf: {grade}
 Ders: {branch}
 Öğrenme alanı: {area}
 Kazanım / konu: {outcome}
+{level}
 {extra}
 Bu konu için 6–8 sahnelik animasyonlu bir ders hazırla. Kurallar:
 - Dil sade, sıcak ve öğrencinin yaşına uygun olsun; öğrenciye "sen" diye hitap et.
@@ -7063,14 +7412,38 @@ Bu konu için 6–8 sahnelik animasyonlu bir ders hazırla. Kurallar:
 - "anlatim": seslendirilecek metin, 1–3 kısa cümle. Matematik ifadelerini okunduğu gibi yaz (ör. "iki üssü beş").
 - "satirlar": ekrana tek tek yazılacak en fazla 5 kısa satır. Üs için ^ kullan (2^5, a^(m+n)), çarpma için ·, kök için √.
 - "vurgu": sahnenin en önemli tek cümlesi (yoksa boş metin).
+- Dersin ve sahnelerin başlıklarında her kelimenin ilk harfi büyük olsun (ör. "Üslü İfadelerde Çarpma", "Bir Örnek Daha").
 - "soru" sahnesinde "soru" alanı olsun: metin, 4 seçenek, doğru seçeneğin 0'dan başlayan sırası ("dogru") ve kısa açıklama.
   Çeldiriciler öğrencilerin gerçekten yaptığı hatalardan gelsin. Doğru cevabın kesinlikle doğru olduğundan emin ol.
 - Bilgiler doğru olsun; emin olmadığın bilgiyi yazma.
 
 Şu biçimde JSON döndür:
 {{"baslik": "...", "sahneler": [{{"tur": "giris", "baslik": "...", "anlatim": "...", "satirlar": ["..."], "vurgu": "..."}},
- ..., {{"tur": "soru", "baslik": "Sıra sende", "anlatim": "...", "satirlar": [], "vurgu": "",
+ ..., {{"tur": "soru", "baslik": "Sıra Sende", "anlatim": "...", "satirlar": [], "vurgu": "",
  "soru": {{"metin": "...", "secenekler": ["...", "...", "...", "..."], "dogru": 0, "aciklama": "..."}}}}]}}"""
+
+
+_TITLE_SMALL = {"ve", "ile", "ya", "da", "de", "ki", "mi", "mı", "mu", "mü", "veya", "ama", "için"}
+
+
+def tr_title(text: str) -> str:
+    """Türkçe başlık yazımı: her kelimenin ilk harfi büyük ('ve, ile, ya da, ki, mi' gibi bağlaçlar küçük kalır).
+    Kelimenin geri kalanına dokunmaz (LGS, YKS gibi kısaltmalar bozulmaz)."""
+    out = []
+    for k, w in enumerate(str(text or "").split(" ")):
+        core = w.strip("()[]\"'“”‘’.,:;!?…-")
+        # bağlaçlar, matematik ifadeleri (a^m, x=2) ve tek harfli değişkenler olduğu gibi kalır
+        if not w or (k > 0 and core.lower() in _TITLE_SMALL) or any(c in w for c in "^=+·√") or len(core) == 1:
+            out.append(w)
+            continue
+        i = next((j for j, ch in enumerate(w) if ch.isalpha()), None)
+        if i is None:
+            out.append(w)
+            continue
+        ch = w[i]
+        up = "İ" if ch == "i" else "I" if ch == "ı" else ch.upper()
+        out.append(w[:i] + up + w[i + 1:])
+    return " ".join(out)
 
 
 def _clip_text(value: Any, limit: int) -> str:
@@ -7093,7 +7466,7 @@ def normalize_lesson(data: Any) -> Dict[str, Any]:
             tur = "kavram"
         item: Dict[str, Any] = {
             "tur": tur,
-            "baslik": _clip_text(sc.get("baslik"), 80) or LESSON_SCENE_TYPES[tur],
+            "baslik": tr_title(_clip_text(sc.get("baslik"), 80)) or LESSON_SCENE_TYPES[tur],
             "anlatim": _clip_text(sc.get("anlatim"), 420),
             "satirlar": [_clip_text(x, 90) for x in (sc.get("satirlar") or []) if _clip_text(x, 90)][:5],
             "vurgu": _clip_text(sc.get("vurgu"), 120),
@@ -7113,7 +7486,7 @@ def normalize_lesson(data: Any) -> Dict[str, Any]:
             scenes.append(item)
     if len(scenes) < 3:
         raise ValueError("Ders çok kısa çıktı; lütfen tekrar deneyin.")
-    return {"baslik": _clip_text(data.get("baslik"), 120) or scenes[0]["baslik"], "sahneler": scenes}
+    return {"baslik": tr_title(_clip_text(data.get("baslik"), 120)) or scenes[0]["baslik"], "sahneler": scenes}
 
 
 def parse_lesson_json(raw: str) -> Dict[str, Any]:
@@ -7128,9 +7501,9 @@ def parse_lesson_json(raw: str) -> Dict[str, Any]:
         raise ValueError("Yapay zekâ geçerli bir ders döndürmedi; lütfen tekrar deneyin.")
 
 
-def generate_lesson(grade: str, branch: str, area: str, outcome: str, extra: str = "") -> Dict[str, Any]:
+def generate_lesson(grade: str, branch: str, area: str, outcome: str, extra: str = "", seviye: str = "") -> Dict[str, Any]:
     prompt = LESSON_PROMPT_TEMPLATE.format(
-        grade=grade, branch=branch, area=area or "-", outcome=outcome,
+        grade=grade, branch=branch, area=area or "-", outcome=outcome, level=LESSON_LEVEL_HINTS.get(seviye, ""),
         extra=f"Öğretmenin/öğrencinin notu: {_clip_text(extra, 300)}" if extra.strip() else "",
     )
     last_err: Exception = ValueError("Ders üretilemedi.")
@@ -7191,7 +7564,7 @@ sup{font-size:.62em}
   <span class="chip" id="chip"></span><h2 id="sh"></h2><div id="lines"></div><div class="hl" id="hl"></div>
   <div id="quiz"></div>
   <svg class="pen" id="pen" viewBox="0 0 24 24"><g transform="translate(4 20) rotate(45) scale(0.42)"><polygon points="0,0 -6,-11 6,-11" fill="#FDE7B0" stroke="#0F172A" stroke-width="2.6"/><polygon points="0,0 -2.6,-4.8 2.6,-4.8" fill="#0F172A"/><rect x="-6" y="-33" width="12" height="22" fill="#FACC15" stroke="#0F172A" stroke-width="2.6"/><rect x="-6" y="-38" width="12" height="5" fill="#CBD5E1" stroke="#0F172A" stroke-width="2.6"/><rect x="-6" y="-45" width="12" height="7" rx="3" fill="#F472B6" stroke="#0F172A" stroke-width="2.6"/></g></svg>
-  <div class="end" id="end"><div style="font-size:2.6rem">🎉</div><h3>Ders bitti!</h3><p id="endp"></p><button class="btn p" id="again">Baştan izle</button></div>
+  <div class="end" id="end"><div style="font-size:2.6rem">🎉</div><h3>Ders Bitti!</h3><p id="endp"></p><button class="btn p" id="again">Baştan izle</button></div>
  </div>
  <div class="sub" id="sub"></div>
  <div class="bar">
@@ -7309,6 +7682,69 @@ updSnd(); render();
 </script></body></html>"""
 
 
+# ------------------------------------------------------------------------------
+# Seviye testi: bir kazanımda 6 soru (2 temel, 2 orta, 2 ileri) -> konu seviyesi
+# ------------------------------------------------------------------------------
+LEVEL_CHECK_WEIGHTS = {"temel": 1.0, "orta": 1.5, "ileri": 2.0}
+LEVEL_CHECK_PROMPT = """Sınıf: {grade}
+Ders: {branch}
+Kazanım / konu: {outcome}
+Bu kazanımda öğrencinin seviyesini ölçmek için 6 çoktan seçmeli soru hazırla: 2 "temel", 2 "orta", 2 "ileri" seviye.
+Her soruda 4 seçenek olsun, yalnızca biri doğru olsun ve doğruluğundan emin ol. Çeldiriciler gerçek öğrenci hatalarından gelsin.
+Üs için ^ kullan (2^5), çarpma için ·. Yalnızca şu biçimde JSON döndür:
+{{"sorular": [{{"seviye": "temel", "metin": "...", "secenekler": ["...", "...", "...", "..."], "dogru": 0}}]}}"""
+
+
+def parse_level_check(raw: str) -> List[Dict[str, Any]]:
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip())
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        data = json.loads(text[start:end + 1]) if start >= 0 and end > start else {}
+    except json.JSONDecodeError:
+        data = {}
+    out = []
+    for q in (data.get("sorular") or [])[:8] if isinstance(data, dict) else []:
+        if not isinstance(q, dict):
+            continue
+        opts = [_clip_text(o, 120) for o in (q.get("secenekler") or [])][:4]
+        try:
+            dog = int(q.get("dogru"))
+        except Exception:
+            continue
+        lvl = str(q.get("seviye") or "orta").strip().lower()
+        if len(opts) == 4 and all(opts) and 0 <= dog < 4 and _clip_text(q.get("metin"), 400):
+            out.append({"seviye": lvl if lvl in LEVEL_CHECK_WEIGHTS else "orta", "metin": _clip_text(q.get("metin"), 400),
+                        "secenekler": opts, "dogru": dog})
+    if len(out) < 4:
+        raise ValueError("Seviye testi hazırlanamadı; lütfen tekrar deneyin.")
+    return out
+
+
+def generate_level_check(grade: str, branch: str, outcome: str) -> List[Dict[str, Any]]:
+    last: Exception = ValueError("Seviye testi hazırlanamadı.")
+    for _ in range(2):
+        try:
+            return parse_level_check(call_gemini_text(
+                LEVEL_CHECK_PROMPT.format(grade=grade, branch=branch, outcome=outcome), LESSON_SYSTEM_PROMPT))
+        except ValueError as exc:
+            last = exc
+    raise last
+
+
+def score_level_check(questions: List[Dict[str, Any]], answers: Dict[int, Optional[int]]) -> float:
+    """Ağırlıklı doğruluk (%): zor soruyu bilmek daha çok sayılır."""
+    total = sum(LEVEL_CHECK_WEIGHTS[q["seviye"]] for q in questions)
+    got = sum(LEVEL_CHECK_WEIGHTS[q["seviye"]] for k, q in enumerate(questions) if answers.get(k) == q["dogru"])
+    return round(100.0 * got / total, 1) if total else 0.0
+
+
+def math_html(text: str) -> str:
+    """'2^5' -> 2<sup>5</sup> (Streamlit markdown içinde güvenli gösterim)."""
+    t = html.escape(str(text or ""))
+    t = re.sub(r"\^\(([^()]{1,24})\)", r"<sup>\1</sup>", t)
+    return re.sub(r"\^(-?[0-9A-Za-zçğıöşüÇĞİÖŞÜ]{1,6})", r"<sup>\1</sup>", t)
+
+
 def lesson_player_html(lesson: Dict[str, Any], stage_height: int = 330) -> str:
     """Dersi kendi kendine yeten bir HTML oynatıcıya çevirir (JSON güvenli biçimde gömülür)."""
     data = json.dumps(lesson, ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
@@ -7317,6 +7753,75 @@ def lesson_player_html(lesson: Dict[str, Any], stage_height: int = 330) -> str:
 
 def render_lesson_player(lesson: Dict[str, Any], stage_height: int = 330) -> None:
     embed_html(lesson_player_html(lesson, stage_height), stage_height + 175)
+
+
+# ------------------------------------------------------------------------------
+# Seviye ve koçluk gösterim yardımcıları
+# ------------------------------------------------------------------------------
+# Koçlu Takip paketinin aylık fiyatı (₺, KDV dahil). 0 iken paket satışta görünmez, sitede duyurulmaz.
+COACH_PLAN_PRICE = 0
+
+_SUP = str.maketrans("0123456789+-=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ")
+
+
+def plain_math(text: str) -> str:
+    """Düz metin alanları için: '2^5' -> '2⁵', 'a^(m+n)' -> 'a⁽ᵐ⁺ⁿ⁾' yerine okunur biçim."""
+    t = str(text or "")
+    t = re.sub(r"\^\(([0-9+\-=n]{1,12})\)", lambda m: m.group(1).translate(_SUP), t)
+    return re.sub(r"\^(-?[0-9n]{1,6})\b", lambda m: m.group(1).translate(_SUP), t)
+
+
+def level_chip_html(level: str) -> str:
+    color = db.LEVEL_COLORS.get(level, "#64748B")
+    return (f'<span style="display:inline-block;font-size:0.72rem;font-weight:700;color:#FFFFFF;background:{color};'
+            f'border-radius:999px;padding:0.1rem 0.55rem;margin-right:0.3rem">{db.LEVEL_LABELS.get(level, level)}</span>')
+
+
+def level_table_html(levels: List[Dict[str, Any]]) -> str:
+    rows = "".join(
+        f'<tr><td>{level_chip_html(l["level"])}</td><td><b>{html.escape(l["outcome"])}</b><br>'
+        f'<span style="color:#64748B;font-size:0.8rem">{html.escape(l["branch"])} · {html.escape(l["source"])}</span></td>'
+        f'<td style="width:34%"><div style="height:8px;border-radius:99px;background:#EEF2F7;overflow:hidden">'
+        f'<div style="height:100%;width:{max(3, min(100, l["accuracy"]))}%;background:{db.LEVEL_COLORS[l["level"]]}"></div></div></td>'
+        f'<td style="text-align:right;font-weight:700">%{l["accuracy"]}</td></tr>'
+        for l in levels
+    )
+    return ('<table style="width:100%;border-collapse:collapse;font-size:0.9rem" class="kp-level-tbl">'
+            f'{rows}</table><style>.kp-level-tbl td{{padding:0.5rem 0.4rem;border-bottom:1px solid #F1F5F9;vertical-align:middle}}</style>')
+
+
+def week_label(week: str) -> str:
+    """'2026-W48' -> '23–29 Kasım 2026 haftası'"""
+    try:
+        y, w = week.split("-W")
+        start = date.fromisocalendar(int(y), int(w), 1)
+        end = start + timedelta(days=6)
+        months = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+        if start.month == end.month:
+            return f"{start.day}–{end.day} {months[end.month - 1]} {end.year} Haftası"
+        return f"{start.day} {months[start.month - 1]} – {end.day} {months[end.month - 1]} {end.year} Haftası"
+    except Exception:
+        return week
+
+
+if COACH_PLAN_PRICE > 0:
+    SUBSCRIPTION_TIERS.append({
+        "id": "kocluk",
+        "segment": "Öğrenci",
+        "name": "Koçlu Takip",
+        "monthly_price": int(COACH_PLAN_PRICE),
+        "monthly_quota": 400,
+        "coach_quota": 30,
+        "badge": "Koç Öğretmen",
+        "desc": "Branşına ve seviyene uygun bir koç öğretmen her hafta seni takip eder; veline de not yazar.",
+        "features": [
+            "Branşına ve sınıfına uygun koç öğretmen ataması",
+            "Her hafta kişisel geri bildirim notu (velin de görür)",
+            "Seviyene göre animasyonlu ders ve video gönderimi",
+            "Konu konu seviye haritası ve seviye testleri",
+            "Aylık 400 soru üretim hakkı",
+        ],
+    })
 
 
 STARS_CSS = """
@@ -7491,13 +7996,13 @@ def render_landing() -> None:
         st.markdown(
             """
             <div class="lp lp-why">
-                <div><span class="lp-why-ico">✏️</span><div><b>Adım adım, kalemle yazılır</b>
+                <div><span class="lp-why-ico">✏️</span><div><b>Adım Adım, Kalemle Yazılır</b>
                     <p>Her satır tahtaya yazılır gibi belirir; öğrenci çözümün nereden nereye gittiğini görür.</p></div></div>
-                <div><span class="lp-why-ico">🔊</span><div><b>Sesli anlatım ve altyazı</b>
+                <div><span class="lp-why-ico">🔊</span><div><b>Sesli Anlatım ve Altyazı</b>
                     <p>Anlatım Türkçe seslendirilir; sessiz ortamda altyazıyla izlenir. Hız ayarlanabilir.</p></div></div>
-                <div><span class="lp-why-ico">🎯</span><div><b>Sonunda mini soru</b>
+                <div><span class="lp-why-ico">🎯</span><div><b>Sonunda Mini Soru</b>
                     <p>Çeldiricileri gerçek öğrenci hatalarından gelen bir soru; cevabın hemen açıklaması.</p></div></div>
-                <div><span class="lp-why-ico">✅</span><div><b>Öğretmen onaylı paylaşım</b>
+                <div><span class="lp-why-ico">✅</span><div><b>Öğretmen Onaylı Paylaşım</b>
                     <p>Öğretmen dersi izler, düzeltir, onaylar ve sınıfıyla paylaşır. Kendi videolarını da aynı yere ekler.</p></div></div>
             </div>
             """,
@@ -7559,9 +8064,9 @@ def render_landing() -> None:
             <h2 class="lp-h2">Çocuğunuzun Nerede Zorlandığını Haftalık Görün</h2>
             <p class="lp-sub">Not ortalaması değil, kazanım kazanım tablo: hangi konuyu oturttu, hangisinde desteğe ihtiyacı var.</p>
             <div class="lp-parent">
-                <div><h3>1 · Çocuğunuzu bağlayın</h3><p>Ücretsiz veli hesabı açın. Çocuğunuzun Profil sayfasındaki 6 haneli bağlantı kodunu girin; hesaplar eşleşir.</p></div>
-                <div><h3>2 · Haftalık özeti alın</h3><p>Çalışma günleri, çözülen soru, doğru-yanlış dağılımı ve zayıf kazanımlar. Öğretmen kullanıyorsa özet e-posta ya da WhatsApp ile de gelir.</p></div>
-                <div><h3>3 · Yalnızca kendi çocuğunuz</h3><p>Veli hesabı yalnızca bağlı olduğu öğrenciyi görür; sınıftaki diğer öğrencilerin bilgisi size, sizinki onlara görünmez.</p></div>
+                <div><h3>1 · Çocuğunuzu Bağlayın</h3><p>Ücretsiz veli hesabı açın. Çocuğunuzun Profil sayfasındaki 6 haneli bağlantı kodunu girin; hesaplar eşleşir.</p></div>
+                <div><h3>2 · Haftalık Özeti Alın</h3><p>Çalışma günleri, çözülen soru, doğru-yanlış dağılımı ve zayıf kazanımlar. Öğretmen kullanıyorsa özet e-posta ya da WhatsApp ile de gelir.</p></div>
+                <div><h3>3 · Yalnızca Kendi Çocuğunuz</h3><p>Veli hesabı yalnızca bağlı olduğu öğrenciyi görür; sınıftaki diğer öğrencilerin bilgisi size, sizinki onlara görünmez.</p></div>
             </div>
         </div>
         """,
@@ -7572,6 +8077,58 @@ def render_landing() -> None:
         if st.button("Ücretsiz veli hesabı aç", key="lp_parent_register", width="stretch"):
             st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli"]
             st.session_state["lp_auth_mode"] = "register"
+
+    # ---------- Seviyeye göre öğrenme (koç kartı yalnızca paket fiyatı girilince görünür) ----------
+    st.markdown(
+        """
+        <div class="lp lp-section lp-center" id="seviye">
+            <div class="lp-kicker">Seviyeye Göre Öğrenme</div>
+            <h2 class="lp-h2">Her Konuda Doğru Yerden Başlasın</h2>
+            <p class="lp-sub">Seviye çocuğa değil konuya verilir: üslü ifadelerde Temel, veri analizinde İleri olabilir.
+            Dersler, videolar ve ödevler o konudaki seviyesine göre gelir.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    lv_l, lv_r = st.columns([1, 1.1], gap="large", vertical_alignment="center")
+    with lv_l:
+        coach_card = (
+            '<div><span class="lp-why-ico">🧑‍🏫</span><div><b>Koç Öğretmen</b><p>Koçlu Takip paketinde branşına ve sınıfına uygun bir '
+            'koç öğretmen her hafta sonuçlara bakar, seviyeye göre ders gönderir ve veliye de görünen bir not yazar.</p></div></div>'
+            if COACH_PLAN_PRICE > 0 else ""
+        )
+        st.markdown(
+            f"""
+            <div class="lp lp-why">
+                <div><span class="lp-why-ico">⏱️</span><div><b>6 Soruluk Seviye Testi</b>
+                    <p>Kolaydan zora 6 soru; konudaki seviyesi Temel, Orta ya da İleri olarak belirlenir. Ödev sonuçlarıyla güncellenir.</p></div></div>
+                <div><span class="lp-why-ico">🗺️</span><div><b>Kişisel Çalışma Listesi</b>
+                    <p>Önce zorlandığı konular gelir; her biri için seviyesine uygun animasyonlu ders tek tıkla hazırlanır.</p></div></div>
+                <div><span class="lp-why-ico">👥</span><div><b>Öğretmene Seviye Grupları</b>
+                    <p>Sınıf öğretmeni her kazanımda öğrencileri üç gruba ayrılmış görür, her gruba ayrı ders ya da video gönderir.</p></div></div>
+                {coach_card}
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with lv_r:
+        sample_lv = [
+            {"level": "temel", "outcome": "Üslü ifadeler", "branch": "Matematik", "source": "Seviye testi", "accuracy": 38.0},
+            {"level": "orta", "outcome": "Kareköklü ifadeler", "branch": "Matematik", "source": "Ödevler", "accuracy": 66.5},
+            {"level": "orta", "outcome": "Paragrafta anlam", "branch": "Türkçe", "source": "Seviye testi", "accuracy": 72.0},
+            {"level": "ileri", "outcome": "Veri analizi", "branch": "Matematik", "source": "Seviye testi ve ödevler", "accuracy": 91.0},
+        ]
+        st.markdown(
+            f"""
+            <div class="lp lp-shot">
+                <div class="lp-shot-bar"><i></i><i></i><i></i><span>kursunkalem · Seviyem</span></div>
+                <div class="lp-star-body"><div class="lp-star-head"><b>Seviye Haritam</b><small>8. Sınıf</small></div>
+                {level_table_html(sample_lv)}
+                <div class="lp-note">Örnek ekran; konular ve rakamlar temsilidir.</div></div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     # ---------- Motivasyon: rozetler ve haftanın yıldızları ----------
     st.markdown(
@@ -7650,6 +8207,7 @@ def render_landing() -> None:
                         <li>Kazanım raporu ve öğrenci röntgeni</li>
                         <li>Veli raporu, kitapçık ve optik form</li>
                         <li>Animasyonlu ders hazırlama ve sınıfla paylaşma</li>
+                        <li>Kazanım bazlı seviye grupları</li>
                     </ul>
                 </div>
                 """,
@@ -7690,6 +8248,7 @@ def render_landing() -> None:
                     <ul class="lp-price-list">
                         <li>Öğretmene Sor: ilk {HELP_FREE_TRIAL} soru ücretsiz</li>
                         <li>Animasyonlu ders anlatımı</li>
+                        <li>Konu konu seviye haritası</li>
                         <li>Fotoğrafla soru çözümü</li>
                         <li>Mini deneme ve hata defteri</li>
                         <li>Haftalık çalışma planı</li>
@@ -7759,7 +8318,15 @@ def render_landing() -> None:
     )
     _fq_l, fq_mid, _fq_r = st.columns([1, 4, 1])
     with fq_mid:
-        for q_text, a_text in LANDING_FAQ:
+        faq_items = list(LANDING_FAQ)
+        if COACH_PLAN_PRICE > 0:
+            faq_items.insert(3, (
+                "Koç öğretmen ne yapar?",
+                "Koçlu Takip paketinde çocuğunuza branşına ve sınıfına uygun bir koç öğretmen atanır. Koç her hafta sonuçlarına bakar, "
+                "seviyesine uygun ders ve video gönderir ve bir not yazar; notları siz de veli panelinde görürsünüz. Koç ile öğrenci "
+                "arasında platform dışı iletişim gerekmez; her koçun öğrenci sayısı sınırlıdır (varsayılan 20).",
+            ))
+        for q_text, a_text in faq_items:
             with st.expander(q_text):
                 st.markdown(a_text)
 
@@ -7867,6 +8434,10 @@ if is_solver(USER):
     ALLOWED_PAGES.append("Soru Havuzu")
 if is_team_admin(USER):
     ALLOWED_PAGES.append("Ekip Raporu")
+if is_coach(USER):
+    for _cp in ("Koç Paneli", "Animasyonlu Ders"):
+        if _cp not in ALLOWED_PAGES:
+            ALLOWED_PAGES.append(_cp)
 
 # ---------------- Görünüm tercihi (tema + yazı boyutu) ----------------
 UI_THEME_LABELS = {"acik": "Açık", "gece": "Gece", "kagit": "Kâğıt"}
@@ -9744,6 +10315,25 @@ elif current_page == "Veli Takip Paneli":
     )
     v4.metric("Çalıştığı gün", f"{this_week['active_days']} / 7")
 
+    child_coach = db.active_coach_assignment(LIVE_STUDENT_ID)
+    child_notes = db.coach_notes_for_student(LIVE_STUDENT_ID, 4)
+    if child_coach or child_notes:
+        st.markdown("#### Koç Öğretmenin Notları")
+        if child_coach:
+            st.caption(f"Koç öğretmen: {child_coach['coach_name']}"
+                       + (f" · {child_coach['coach_bio']}" if child_coach.get("coach_bio") else ""))
+        if not child_notes:
+            st.info("Koç öğretmenin ilk haftalık notu bu hafta içinde burada olacak.")
+        for n in child_notes:
+            with st.container(border=True):
+                st.markdown(f"**{html.escape(week_label(n['week']))}** · {html.escape(n['coach_name'])}")
+                st.write(n["note"])
+    child_levels = db.student_levels(LIVE_STUDENT_ID)
+    if child_levels:
+        with st.expander("Konu seviyeleri (Temel / Orta / İleri)", icon=":material/insights:"):
+            st.caption("Seviye çocuğa değil konuya verilir; testler ve ödevler çözüldükçe güncellenir.")
+            st.markdown(level_table_html(child_levels[:10]), unsafe_allow_html=True)
+
     st.markdown("#### Bu Hafta Ne Değişti?")
     w_c1, w_c2, w_c3 = st.columns(3)
     w_c1.markdown(
@@ -10165,9 +10755,45 @@ elif current_page == "Sınıflarım":
         unsafe_allow_html=True,
     )
 
-    t_over, t_stars, t_assign, t_members, t_parents = st.tabs(
-        ["Sınıf analizi", "Haftanın Yıldızları", "Ödevler", "Öğrenciler", "Veli raporları"]
+    t_over, t_levels, t_stars, t_assign, t_members, t_parents = st.tabs(
+        ["Sınıf analizi", "Seviye grupları", "Haftanın Yıldızları", "Ödevler", "Öğrenciler", "Veli raporları"]
     )
+
+    with t_levels:
+        ov_l = db.class_overview(sel_id)
+        lvl_outcomes = [r["outcome"] for r in ov_l["by_outcome"]]
+        if not lvl_outcomes:
+            st.info("Ödev teslimleri geldikçe her kazanım için öğrenciler Temel / Orta / İleri gruplarına ayrılır.")
+        else:
+            st.caption("Bir kazanım seçin: öğrenciler o kazanımdaki ödev sonuçlarına göre üç gruba ayrılır "
+                       "(%50 altı Temel, %50–80 Orta, %80 ve üstü İleri). Her gruba ayrı ders ya da video gönderebilirsiniz.")
+            g_out = st.selectbox("Kazanım", lvl_outcomes, key=f"lvl_out_{sel_id}")
+            groups = db.class_outcome_levels(sel_id, g_out)
+            my_items: List[Tuple[str, int, str, str]] = [
+                ("ders", l["id"], f"✏️ {l['title']}", l.get("seviye") or "") for l in db.owner_lessons(USER["id"]) if l["status"] == "onayli"
+            ] + [("video", v["id"], f"🎬 {v['title']}", v.get("seviye") or "") for v in db.owner_videos(USER["id"])]
+            gcols = st.columns(3)
+            for gcol, lv in zip(gcols, db.LEVELS):
+                members_g = groups[lv]
+                with gcol:
+                    with st.container(border=True):
+                        st.markdown(f"{level_chip_html(lv)} **{len(members_g)} öğrenci**", unsafe_allow_html=True)
+                        for m_ in members_g:
+                            st.caption(f"{m_['name']} · %{m_['accuracy']}")
+                        if members_g and my_items:
+                            ordered = sorted(range(len(my_items)), key=lambda i: my_items[i][3] != lv)
+                            pick_i = st.selectbox("Gönderilecek içerik", ordered, key=f"lvl_pick_{sel_id}_{lv}",
+                                                  format_func=lambda i: my_items[i][2] + (f" · {db.LEVEL_LABELS[my_items[i][3]]}" if my_items[i][3] else ""))
+                            if st.button(f"{db.LEVEL_LABELS[lv]} grubuna gönder", key=f"lvl_send_{sel_id}_{lv}", width="stretch"):
+                                n_sent = db.send_item_to_students(USER["id"], [m_["id"] for m_ in members_g],
+                                                                  my_items[pick_i][0], my_items[pick_i][1],
+                                                                  f"{g_out} · {db.LEVEL_LABELS[lv]} seviye")
+                                st.success(f"{n_sent} öğrenciye gönderildi.")
+                        elif members_g:
+                            st.caption("Göndermek için Animasyonlu Ders sayfasında ders hazırlayıp onaylayın ya da video ekleyin.")
+                            if st.button(f"{db.LEVEL_LABELS[lv]} seviye ders hazırla", key=f"lvl_make_{sel_id}_{lv}", width="stretch"):
+                                st.session_state["lesson_prefill"] = {"grade": cls.get("grade") or "", "outcome": g_out, "seviye": lv}
+                                navigate_to("Animasyonlu Ders")
 
     with t_stars:
         st.caption(
@@ -10736,6 +11362,54 @@ elif current_page == "Ekip Raporu":
     st.caption("Ekibe öğretmen eklemek için Streamlit Secrets'taki [ekip] bölümüne e-posta adresini yazın; "
                "o kişi bu adresle öğretmen olarak kayıt olmalıdır.")
 
+    st.markdown("### Koçluk")
+    coaches = db.coach_overview()
+    if not coaches:
+        st.info("Henüz koç profili yok. Koç öğretmenler Koç Paneli → Koç profilim sekmesinden branşlarını ve kapasitelerini kaydeder.")
+    else:
+        total_cap = sum(int(c["capacity"]) for c in coaches if c["active"])
+        total_load = sum(int(c["load"]) for c in coaches)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Koç öğretmen", len(coaches))
+        c2.metric("Koçluk alan öğrenci", total_load)
+        c3.metric("Boş kontenjan", max(0, total_cap - total_load))
+        st.dataframe(
+            [{"Koç": c["name"], "E-posta": c["email"], "Branşlar": (c.get("branches") or "Tümü").replace("|", ", "),
+              "Sınıflar": (c.get("grades") or "Tümü").replace("|", ", "), "Öğrenci": f"{c['load']} / {c['capacity']}",
+              "Yeni öğrenci alıyor": "Evet" if c["active"] else "Hayır"} for c in coaches],
+            width="stretch", hide_index=True,
+        )
+        with st.form("admin_assign_coach"):
+            st.markdown("**Elle Koç Ata** (pilot öğrenciler ya da paket dışı atamalar için)")
+            ac1, ac2, ac3 = st.columns([2, 2, 1])
+            a_email = ac1.text_input("Öğrencinin e-postası")
+            coach_opts = [0] + [int(c["user_id"]) for c in coaches]
+            coach_names = {int(c["user_id"]): f"{c['name']} ({c['load']}/{c['capacity']})" for c in coaches}
+            a_coach = ac2.selectbox("Koç", coach_opts, format_func=lambda i: coach_names.get(i, "Otomatik seç"))
+            a_months = ac3.number_input("Ay", 1, 12, 1)
+            if st.form_submit_button("Ata", type="primary"):
+                stu = db.get_user_by_email((a_email or "").strip().lower())
+                if not stu or stu["role"] != "ogrenci":
+                    st.error("Bu e-postayla kayıtlı bir öğrenci bulunamadı.")
+                else:
+                    try:
+                        ends = (datetime.now() + timedelta(days=30 * int(a_months))).isoformat(timespec="seconds")
+                        got = db.assign_coach(stu["id"], ends, "", stu.get("grade") or "", a_coach or None)
+                        record_activity("Koçluk", f"{stu['name']} → {got['coach_name']}")
+                        st.success(f"{stu['name']} öğrencisine {got['coach_name']} atandı.")
+                    except ValueError as exc:
+                        st.error(str(exc))
+        with st.form("admin_end_coach"):
+            e1c, e2c = st.columns([3, 1], vertical_alignment="bottom")
+            e_email = e1c.text_input("Koçluğu bitirilecek öğrencinin e-postası")
+            if e2c.form_submit_button("Koçluğu bitir"):
+                stu = db.get_user_by_email((e_email or "").strip().lower())
+                if stu:
+                    db.end_coaching(stu["id"])
+                    st.success("Koçluk sona erdi.")
+                else:
+                    st.error("Öğrenci bulunamadı.")
+
 # ==============================================================================
 # 11. SORU BANKAM (ÖĞRETMEN: TASLAK → ONAY → ÖDEV)
 # ==============================================================================
@@ -10883,43 +11557,64 @@ elif current_page == "Soru Bankam":
 # ==============================================================================
 elif current_page == "Animasyonlu Ders":
 
-    def _lesson_picker(prefix: str) -> Tuple[str, str, str, str, str]:
+    # "Seviyem" sayfasından gelindiyse konu, ders ve seviye hazır doldurulur
+    _pref = st.session_state.pop("lesson_prefill", None)
+    if _pref:
+        _pp = "tl" if ROLE == "ogretmen" else "sl"
+        if _pref.get("grade") in GRADE_LEVELS_2027:
+            st.session_state[f"{_pp}_grade"] = _pref["grade"]
+            if _pref.get("branch") in get_branches_for_grade_2027(_pref["grade"]):
+                st.session_state[f"{_pp}_branch_{_pref['grade']}"] = _pref["branch"]
+        st.session_state[f"{_pp}_custom"] = _pref.get("outcome", "")
+        if _pref.get("seviye") in db.LEVELS:
+            st.session_state[f"{_pp}_level"] = _pref["seviye"]
+
+    def _lesson_picker(prefix: str) -> Tuple[str, str, str, str, str, str]:
         g_default = USER.get("grade") if USER.get("grade") in GRADE_LEVELS_2027 else "8. Sınıf (LGS)"
         lp1, lp2 = st.columns(2)
         with lp1:
-            l_grade = st.selectbox("Sınıf", GRADE_LEVELS_2027, index=GRADE_LEVELS_2027.index(g_default), key=f"{prefix}_grade")
+            st.session_state.setdefault(f"{prefix}_grade", g_default)  # varsayılan Session State ile (uyarı çıkmasın)
+            l_grade = st.selectbox("Sınıf", GRADE_LEVELS_2027, key=f"{prefix}_grade")
             l_branch = st.selectbox("Ders", get_branches_for_grade_2027(l_grade), key=f"{prefix}_branch_{l_grade}")
         with lp2:
             l_area = st.selectbox("Öğrenme alanı", get_areas_for_grade_branch_2027(l_grade, l_branch),
                                   key=f"{prefix}_area_{l_grade}_{l_branch}")
             l_outcome = st.selectbox("Kazanım", get_outcomes_for_2027(l_grade, l_branch, l_area),
                                      key=f"{prefix}_out_{l_grade}_{l_branch}_{l_area}")
-        lc1, lc2 = st.columns(2)
+        lc1, lc2, lc3 = st.columns([2, 1, 2])
         with lc1:
             l_custom = st.text_input("Ya da konuyu kendin yaz (isteğe bağlı)", key=f"{prefix}_custom",
                                      placeholder="Örn: Üslü ifadelerde çarpma")
         with lc2:
+            st.session_state.setdefault(f"{prefix}_level", "orta")
+            l_level = st.selectbox("Seviye", list(db.LEVELS), format_func=lambda v: db.LEVEL_LABELS[v],
+                                   key=f"{prefix}_level",
+                                   help="Temel: sıfırdan, bol örnekle. Orta: hatırlatma ve sık hatalar. İleri: yeni nesil, çok adımlı sorular.")
+        with lc3:
             l_note = st.text_input("Not (isteğe bağlı)", key=f"{prefix}_note",
                                    placeholder="Örn: Daha çok örnek olsun, LGS sorusuyla bitsin")
-        return l_grade, l_branch, l_area, (l_custom.strip() or l_outcome), l_note
+        return l_grade, l_branch, l_area, (l_custom.strip() or l_outcome), l_note, l_level
 
-    def _make_lesson(l_grade: str, l_branch: str, l_area: str, l_topic: str, l_note: str) -> Optional[Dict[str, Any]]:
+    def _make_lesson(l_grade: str, l_branch: str, l_area: str, l_topic: str, l_note: str,
+                     l_level: str = "orta") -> Optional[Dict[str, Any]]:
         ok_q, q_msg = consume_quota("question", LESSON_QUOTA_COST)
         if not ok_q:
             st.error(q_msg)
             return None
         with st.spinner("Ders sahne sahne hazırlanıyor…"):
             try:
-                made = generate_lesson(l_grade, l_branch, l_area, l_topic, l_note)
+                made = generate_lesson(l_grade, l_branch, l_area, l_topic, l_note, l_level)
             except Exception as exc:
                 refund_quota("question", LESSON_QUOTA_COST)
                 st.error(f"Ders hazırlanamadı: {exc}")
                 return None
-        made["sinif"] = f"{l_grade} · {l_branch}"
+        made["sinif"] = f"{l_grade} · {l_branch} · {db.LEVEL_LABELS.get(l_level, '')} seviye"
         return made
 
     def _as_player(row: Dict[str, Any]) -> Dict[str, Any]:
-        return {"baslik": row["title"], "sinif": " · ".join(x for x in [row.get("grade"), row.get("branch")] if x),
+        return {"baslik": row["title"],
+                "sinif": " · ".join(x for x in [row.get("grade"), row.get("branch"),
+                                                (db.LEVEL_LABELS[row["seviye"]] + " seviye") if row.get("seviye") in db.LEVELS else ""] if x),
                 "sahneler": row["scenes"]}
 
     st.markdown(
@@ -10992,11 +11687,11 @@ elif current_page == "Animasyonlu Ders":
                 f"Yapay zekâ dersi taslak olarak hazırlar (bir ders {LESSON_QUOTA_COST} soru hakkı harcar). "
                 "İzleyip gerekirse düzeltin; onayladığınız dersi sınıflarınızla paylaşabilirsiniz."
             )
-            tg, tb, ta, tt, tn = _lesson_picker("tl")
+            tg, tb, ta, tt, tn, tl_lv = _lesson_picker("tl")
             if st.button("Ders taslağı hazırla", type="primary", key="tl_make", icon=":material/movie:"):
-                made = _make_lesson(tg, tb, ta, tt, tn)
+                made = _make_lesson(tg, tb, ta, tt, tn, tl_lv)
                 if made:
-                    new_id = db.save_lesson(USER["id"], made["baslik"], made["sahneler"], tg, tb, tt, status="taslak")
+                    new_id = db.save_lesson(USER["id"], made["baslik"], made["sahneler"], tg, tb, tt, status="taslak", seviye=tl_lv)
                     st.session_state["teacher_lesson_sel"] = new_id
                     record_activity("Animasyonlu Ders", f"{made['baslik']} taslağı hazırlandı")
                     st.rerun()
@@ -11029,7 +11724,8 @@ elif current_page == "Animasyonlu Ders":
                 pick = st.selectbox(
                     "Ders", lib_ids,
                     index=lib_ids.index(st.session_state["teacher_lesson_sel"]) if st.session_state.get("teacher_lesson_sel") in lib_ids else 0,
-                    format_func=lambda i: f"{'✅' if lib_map[i]['status'] == 'onayli' else '📝'} {lib_map[i]['title']} · {lib_map[i].get('branch') or ''}",
+                    format_func=lambda i: (f"{'✅' if lib_map[i]['status'] == 'onayli' else '📝'} {lib_map[i]['title']} · "
+                                           f"{lib_map[i].get('branch') or ''} · {db.LEVEL_LABELS.get(lib_map[i].get('seviye') or '', '—')}"),
                     key="tl_lib_pick",
                 )
                 lrow = lib_map[pick]
@@ -11059,18 +11755,22 @@ elif current_page == "Animasyonlu Ders":
                 v1, v2 = st.columns(2)
                 v_title = v1.text_input("Başlık", placeholder="Örn: Üslü ifadeler konu anlatımı")
                 v_url = v2.text_input("Video bağlantısı", placeholder="https://www.youtube.com/watch?v=...")
-                v3, v4 = st.columns(2)
+                v3, v4, v5 = st.columns(3)
                 v_grade = v3.selectbox("Sınıf", [""] + GRADE_LEVELS_2027, format_func=lambda g: g or "—")
                 v_branch = v4.text_input("Ders (isteğe bağlı)", placeholder="Örn: Matematik")
+                v_level = v5.selectbox("Seviye", [""] + list(db.LEVELS), format_func=lambda v: db.LEVEL_LABELS.get(v, "—"))
+                v_outcome = st.text_input("Konu / kazanım (isteğe bağlı)", placeholder="Örn: Üslü ifadeler",
+                                          help="Konu yazarsanız video, o konuda zorlanan öğrencilere öneri olarak çıkar.")
                 if st.form_submit_button("Videoyu ekle", type="primary"):
                     try:
-                        db.add_lesson_video(USER["id"], v_title, v_url, v_grade, v_branch)
+                        db.add_lesson_video(USER["id"], v_title, v_url, v_grade, v_branch, v_outcome, v_level)
                         record_activity("Animasyonlu Ders", f"{v_title} videosu eklendi")
                         st.rerun()
                     except ValueError as exc:
                         st.error(str(exc))
             for v in db.owner_videos(USER["id"]):
-                with st.expander(f"🎬 {v['title']}" + (f" · {v['grade']}" if v.get("grade") else "")):
+                with st.expander(f"🎬 {v['title']}" + (f" · {v['grade']}" if v.get("grade") else "")
+                                 + (f" · {db.LEVEL_LABELS[v['seviye']]}" if v.get("seviye") in db.LEVELS else "")):
                     render_lesson_video(v["url"])
                     _share_box("video", v["id"], f"share_vid_{v['id']}")
                     if st.button("Videoyu sil", key=f"vid_del_{v['id']}", icon=":material/delete:"):
@@ -11080,6 +11780,18 @@ elif current_page == "Animasyonlu Ders":
     else:  # öğrenci
         shared_l = db.student_shared_lessons(USER["id"])
         shared_v = db.student_shared_videos(USER["id"])
+        # Koçun ya da öğretmenin öğrenciye özel gönderdikleri de listeye girer
+        got = db.student_received_items(USER["id"])
+        seen_l = {int(l["id"]) for l in shared_l}
+        for it in got:
+            if it["kind"] == "ders" and int(it["item_id"]) not in seen_l:
+                row_l = db.get_lesson(int(it["item_id"]))
+                if row_l:
+                    row_l.update({"teacher_name": it["from_name"], "class_name": "sana özel"})
+                    shared_l.append(row_l)
+                    seen_l.add(int(it["item_id"]))
+            elif it["kind"] == "video" and it.get("url"):
+                shared_v.append({"title": it["title"], "url": it["url"], "teacher_name": it["from_name"]})
         t_watch, t_teacher, t_mine = st.tabs(
             ["Ders izle", f"Öğretmenimin dersleri ({len(shared_l) + len(shared_v)})", "Kaydettiklerim"]
         )
@@ -11088,11 +11800,11 @@ elif current_page == "Animasyonlu Ders":
                 f"Konuyu seç, yapay zekâ senin için animasyonlu bir ders hazırlasın (bir ders {LESSON_QUOTA_COST} soru hakkı). "
                 "Yapay zekâ hata yapabilir; emin olamadığın yeri öğretmenine sor."
             )
-            sg, sb, sa, stp, sn = _lesson_picker("sl")
+            sg, sb, sa, stp, sn, sl_lv = _lesson_picker("sl")
             if st.button("Dersimi hazırla", type="primary", key="sl_make", icon=":material/play_circle:"):
-                made = _make_lesson(sg, sb, sa, stp, sn)
+                made = _make_lesson(sg, sb, sa, stp, sn, sl_lv)
                 if made:
-                    new_id = db.save_lesson(USER["id"], made["baslik"], made["sahneler"], sg, sb, stp, status="kisisel")
+                    new_id = db.save_lesson(USER["id"], made["baslik"], made["sahneler"], sg, sb, stp, status="kisisel", seviye=sl_lv)
                     st.session_state["student_lesson_sel"] = new_id
                     record_activity("Animasyonlu Ders", f"{made['baslik']} izlendi")
                     st.rerun()
@@ -11101,7 +11813,7 @@ elif current_page == "Animasyonlu Ders":
             if cur and db.can_view_lesson(USER["id"], cur):
                 render_lesson_player(_as_player(cur))
             else:
-                st.markdown("##### Önce bir örnek izle")
+                st.markdown("##### Önce Bir Örnek İzle")
                 render_lesson_player(SAMPLE_LESSON)
         with t_teacher:
             if not shared_l and not shared_v:
@@ -11130,6 +11842,285 @@ elif current_page == "Animasyonlu Ders":
                     db.delete_lesson(USER["id"], mpick)
                     st.session_state.pop("student_lesson_sel", None)
                     st.rerun()
+
+# ==============================================================================
+# SEVİYEM (ÖĞRENCİ): konu seviyeleri, seviye testi, sana özel liste, koçum
+# ==============================================================================
+elif current_page == "Seviyem":
+    uid = USER["id"]
+    levels = db.student_levels(uid)
+    t_map, t_list, t_coach = st.tabs(["Seviye haritam", "Senin listen", "Koçum"])
+
+    with t_map:
+        st.caption(
+            "Seviye sana değil konuya verilir: bir konuda Temel, başka bir konuda İleri olabilirsin. "
+            "Seviyeler seviye testlerinden ve öğretmeninin ödevlerinden hesaplanır, çözdükçe güncellenir."
+        )
+        if levels:
+            st.markdown(level_table_html(levels), unsafe_allow_html=True)
+        else:
+            st.info("Henüz seviyen belli değil. Aşağıdan bir konu seç, 6 soruluk kısa seviye testini çöz.")
+
+        st.markdown("#### Seviye Testi")
+        lc = st.session_state.get("level_check")
+        if not lc:
+            g0 = USER.get("grade") if USER.get("grade") in GRADE_LEVELS_2027 else "8. Sınıf (LGS)"
+            st.session_state.setdefault("lv_grade", g0)
+            q1, q2 = st.columns(2)
+            with q1:
+                lv_grade = st.selectbox("Sınıf", GRADE_LEVELS_2027, key="lv_grade")
+                lv_branch = st.selectbox("Ders", get_branches_for_grade_2027(lv_grade), key=f"lv_branch_{lv_grade}")
+            with q2:
+                lv_area = st.selectbox("Öğrenme alanı", get_areas_for_grade_branch_2027(lv_grade, lv_branch),
+                                       key=f"lv_area_{lv_grade}_{lv_branch}")
+                lv_out = st.selectbox("Kazanım", get_outcomes_for_2027(lv_grade, lv_branch, lv_area),
+                                      key=f"lv_out_{lv_grade}_{lv_branch}_{lv_area}")
+            if st.button("Seviye testini hazırla (1 soru hakkı)", type="primary", key="lv_make", icon=":material/speed:"):
+                ok_q, q_msg = consume_quota("question", 1)
+                if not ok_q:
+                    st.error(q_msg)
+                else:
+                    with st.spinner("6 soruluk seviye testi hazırlanıyor…"):
+                        try:
+                            qs = generate_level_check(lv_grade, lv_branch, lv_out)
+                            st.session_state["level_check"] = {"grade": lv_grade, "branch": lv_branch, "outcome": lv_out,
+                                                               "questions": qs}
+                            st.rerun()
+                        except Exception as exc:
+                            refund_quota("question", 1)
+                            st.error(f"Seviye testi hazırlanamadı: {exc}")
+        else:
+            st.markdown(f"**{html.escape(lc['branch'])} · {html.escape(lc['outcome'])}**")
+            with st.form("level_check_form"):
+                picks: Dict[int, Optional[int]] = {}
+                for k, q in enumerate(lc["questions"]):
+                    st.markdown(f"**{k + 1}.** {math_html(q['metin'])}", unsafe_allow_html=True)
+                    picks[k] = st.radio(
+                        f"Soru {k + 1}", list(range(len(q["secenekler"]))), index=None, key=f"lvq_{k}",
+                        format_func=lambda j, q=q: f"{'ABCD'[j]}) {plain_math(q['secenekler'][j])}",
+                        label_visibility="collapsed",
+                    )
+                fc1, fc2 = st.columns([1, 1])
+                done_btn = fc1.form_submit_button("Testi bitir", type="primary", width="stretch")
+                cancel_btn = fc2.form_submit_button("Vazgeç", width="stretch")
+            if cancel_btn:
+                st.session_state.pop("level_check", None)
+                st.rerun()
+            if done_btn:
+                acc = score_level_check(lc["questions"], picks)
+                correct = sum(1 for k, q in enumerate(lc["questions"]) if picks.get(k) == q["dogru"])
+                blank = sum(1 for k in range(len(lc["questions"])) if picks.get(k) is None)
+                lvl = db.save_topic_level(uid, lc["grade"], lc["branch"], lc["outcome"], acc, len(lc["questions"]))
+                record_exam(correct, len(lc["questions"]) - correct - blank, blank, "Seviye testi")
+                st.session_state["level_result"] = {**lc, "accuracy": acc, "level": lvl, "correct": correct}
+                st.session_state.pop("level_check", None)
+                st.rerun()
+        res = st.session_state.get("level_result")
+        if res:
+            st.success(
+                f"{res['outcome']}: {res['correct']} / {len(res['questions'])} doğru. "
+                f"Bu konudaki seviyen: {db.LEVEL_LABELS[res['level']]}."
+            )
+            with st.expander("Cevapları gör"):
+                for k, q in enumerate(res["questions"]):
+                    st.markdown(
+                        f"{k + 1}. {math_html(q['metin'])} → **{'ABCD'[q['dogru']]}) {math_html(q['secenekler'][q['dogru']])}** "
+                        f"<span style='color:#64748B'>({db.LEVEL_LABELS.get(q['seviye'], '')})</span>",
+                        unsafe_allow_html=True,
+                    )
+            if st.button(f"Bu konuda {db.LEVEL_LABELS[res['level']]} seviyede animasyonlu ders izle", key="lv_to_lesson",
+                         icon=":material/smart_display:"):
+                st.session_state["lesson_prefill"] = {"grade": res["grade"], "branch": res["branch"],
+                                                      "outcome": res["outcome"], "seviye": res["level"]}
+                st.session_state.pop("level_result", None)
+                navigate_to("Animasyonlu Ders")
+
+    with t_list:
+        received = db.student_received_items(uid)
+        if received:
+            st.markdown("#### Öğretmeninden ve Koçundan Gelenler")
+            for it in received[:8]:
+                rc1, rc2 = st.columns([4, 1], vertical_alignment="center")
+                with rc1:
+                    lv_txt = f" · {db.LEVEL_LABELS[it['seviye']]}" if it.get("seviye") in db.LEVELS else ""
+                    st.markdown(f"{'🎬' if it['kind'] == 'video' else '✏️'} **{html.escape(it['title'])}**{lv_txt} · "
+                                f"<span style='color:#64748B'>{html.escape(it['from_name'])}</span>", unsafe_allow_html=True)
+                    if it.get("note"):
+                        st.caption(f"“{it['note']}”")
+                with rc2:
+                    if st.button("Aç", key=f"rcv_{it['id']}", width="stretch"):
+                        st.session_state["seviyem_open"] = (it["kind"], int(it["item_id"]), it.get("url") or "")
+            opened = st.session_state.get("seviyem_open")
+            if opened:
+                if opened[0] == "ders":
+                    row_o = db.get_lesson(opened[1])
+                    if row_o and db.can_view_lesson(uid, row_o):
+                        render_lesson_player({"baslik": row_o["title"], "sinif": row_o.get("branch") or "",
+                                              "sahneler": row_o["scenes"]})
+                elif opened[2]:
+                    render_lesson_video(opened[2])
+
+        st.markdown("#### Önce Bu Konulara Bak")
+        weak = [l for l in levels if l["level"] != "ileri"][:5]
+        if not weak:
+            st.info("Zorlandığın bir konu görünmüyor. Yeni konularda seviye testi çözerek listeni oluşturabilirsin."
+                    if levels else "Listen seviye testlerinden sonra oluşur. Seviye haritam sekmesinden bir test çöz.")
+        for k, l in enumerate(weak):
+            with st.container(border=True):
+                wc1, wc2 = st.columns([3, 1.3], vertical_alignment="center")
+                with wc1:
+                    st.markdown(
+                        f"{level_chip_html(l['level'])} **{html.escape(l['outcome'])}** "
+                        f"<span style='color:#64748B'>· {html.escape(l['branch'])} · %{l['accuracy']}</span>",
+                        unsafe_allow_html=True,
+                    )
+                    tip = {"temel": "Konuyu baştan, adım adım dinle; sonra kolay sorularla başla.",
+                           "orta": "Sık yapılan hatalara odaklan, ardından birkaç yeni nesil soru dene."}[l["level"]]
+                    st.caption(tip)
+                with wc2:
+                    if st.button(f"{db.LEVEL_LABELS[l['level']]} seviye ders izle", key=f"weak_go_{k}", width="stretch",
+                                 icon=":material/smart_display:"):
+                        st.session_state["lesson_prefill"] = {"grade": USER.get("grade") or "", "branch": l["branch"],
+                                                              "outcome": l["outcome"], "seviye": l["level"]}
+                        navigate_to("Animasyonlu Ders")
+
+    with t_coach:
+        my_coach = db.active_coach_assignment(uid)
+        plan_now = st.session_state.get("active_plan") or {}
+        if not my_coach and plan_now.get("has_coaching"):
+            weakest_branch = next((l["branch"] for l in levels if l["level"] != "ileri"), "")
+            try:
+                my_coach = db.assign_coach(uid, plan_now.get("expires_at") or (datetime.now() + timedelta(days=30)).isoformat(timespec="seconds"),
+                                           weakest_branch, USER.get("grade") or "")
+                record_activity("Koçluk", f"Koç öğretmen atandı: {my_coach['coach_name']}")
+            except ValueError as exc:
+                st.info(f"Koçluk paketin aktif. {exc} Atama olunca burada göreceksin.")
+        if my_coach:
+            st.markdown(
+                f"""
+                <div class="kp-card">
+                    <div style="font-size:0.72rem;font-weight:700;color:#2563EB;">KOÇ ÖĞRETMENİN</div>
+                    <div style="font-weight:800;color:#1E2952;font-size:1.15rem;margin-top:0.2rem;">{html.escape(my_coach['coach_name'])}</div>
+                    <div style="font-size:0.85rem;color:#64748B;margin-top:0.2rem;">{html.escape(' · '.join(db.coach_profile(int(my_coach['coach_id']))['branch_list']) or '')}</div>
+                    <div style="font-size:0.88rem;color:#334155;margin-top:0.5rem;">{html.escape(my_coach.get('coach_bio') or '')}</div>
+                    <div style="font-size:0.78rem;color:#94A3B8;margin-top:0.5rem;">Koçluk {datetime.fromisoformat(my_coach['ends_at']).strftime('%d.%m.%Y')} tarihine kadar sürer.</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.caption("Koçun her hafta sonuçlarına bakar, sana uygun ders ve video gönderir ve bir not yazar. "
+                       "Notları velin de görür. Koçunla platform dışında (telefon, sosyal medya) iletişim kurmana gerek yok.")
+            notes = db.coach_notes_for_student(uid)
+            if not notes:
+                st.info("Koçunun ilk notu bu hafta içinde burada olacak.")
+            for n in notes:
+                st.markdown(f"**{html.escape(week_label(n['week']))}** · {html.escape(n['coach_name'])}")
+                st.write(n["note"])
+        elif not plan_now.get("has_coaching"):
+            if COACH_PLAN_PRICE > 0:
+                st.markdown(
+                    f"**Koçlu Takip** paketiyle sana branşına ve seviyene uygun bir koç öğretmen atanır. Her hafta sonuçlarına "
+                    f"bakar, seviyene göre ders ve video gönderir, sana ve veline bir not yazar. Ayda {_tl_para(COACH_PLAN_PRICE)} ₺."
+                )
+                if st.button("Paketi incele", key="coach_upsell", type="primary"):
+                    st.session_state["selected_tier_id"] = "kocluk"
+                    navigate_to("Paketler & Abonelik Vitrini")
+            else:
+                st.info("Koç öğretmen hizmeti şu an yalnızca kurumumuzun atadığı öğrencilerde açık.")
+
+# ==============================================================================
+# KOÇ PANELİ: koç öğretmen öğrencilerini haftalık takip eder
+# ==============================================================================
+elif current_page == "Koç Paneli":
+    cid = USER["id"]
+    prof = db.coach_profile(cid)
+    students = db.coach_students(cid) if prof else []
+    this_week = db.week_key()
+    t_st, t_prof = st.tabs([f"Öğrencilerim ({len(students)}/{prof['capacity'] if prof else db.COACH_DEFAULT_CAPACITY})",
+                            "Koç profilim"])
+
+    with t_prof:
+        all_branches = sorted({b for g in GRADE_LEVELS_2027 for b in get_branches_for_grade_2027(g)})
+        with st.form("coach_profile_form"):
+            pb = st.multiselect("Branşlarım", all_branches, default=[b for b in (prof or {}).get("branch_list", []) if b in all_branches],
+                                help="Boş bırakırsanız her branştan öğrenci atanabilir.")
+            pg = st.multiselect("Sınıf düzeyleri", GRADE_LEVELS_2027,
+                                default=[g for g in (prof or {}).get("grade_list", []) if g in GRADE_LEVELS_2027],
+                                help="Boş bırakırsanız her sınıf düzeyinden öğrenci atanabilir.")
+            pc1, pc2 = st.columns(2)
+            pcap = pc1.number_input("En fazla öğrenci", 1, 60, int((prof or {}).get("capacity") or db.COACH_DEFAULT_CAPACITY))
+            pact = pc2.toggle("Yeni öğrenci alıyorum", value=bool((prof or {}).get("active", 1)))
+            pbio = st.text_area("Kısa tanıtım (öğrenci ve veli görür)", value=(prof or {}).get("bio") or "",
+                                placeholder="Örn: 12 yıllık matematik öğretmeni, LGS hazırlıkta uzman.", max_chars=400)
+            if st.form_submit_button("Kaydet", type="primary"):
+                db.save_coach_profile(cid, pb, pg, int(pcap), pact, pbio)
+                st.success("Koç profiliniz kaydedildi.")
+                st.rerun()
+
+    with t_st:
+        if not prof:
+            st.info("Önce Koç profilim sekmesinden branşlarınızı ve kapasitenizi kaydedin; ardından öğrenci atanabilir.")
+        elif not students:
+            st.info("Size henüz öğrenci atanmadı. Koçlu paket alan öğrenciler branşınıza ve kapasitenize göre otomatik atanır.")
+        else:
+            noted: Dict[int, bool] = {}
+            for s_ in students:
+                noted[s_["id"]] = any(n["week"] == this_week and int(n["coach_id"]) == cid
+                                      for n in db.coach_notes_for_student(s_["id"], 3))
+            k1, k2 = st.columns(2)
+            k1.metric("Öğrencilerim", f"{len(students)} / {prof['capacity']}")
+            k2.metric("Bu hafta not bekleyen", sum(1 for v in noted.values() if not v))
+            s_ids = [s_["id"] for s_ in students]
+            s_map = {s_["id"]: s_ for s_ in students}
+            sel = st.selectbox("Öğrenci", s_ids, key="coach_student_pick",
+                               format_func=lambda i: f"{'✅' if noted.get(i) else '✍️'} {s_map[i]['name']} · {s_map[i].get('grade') or ''}")
+            stu = s_map[sel]
+            ws = db.weekly_stats(sel)
+            prog = user_progress(sel)
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Bu hafta çözülen", ws["weekly_solved"])
+            m2.metric("Doğruluk", f"%{ws['accuracy']}")
+            m3.metric("Çalıştığı gün", f"{ws['active_days']} / 7")
+            m4.metric("Seri", f"{prog['streak']} gün")
+            s_levels = db.student_levels(sel)
+            if s_levels:
+                st.markdown(level_table_html(s_levels[:8]), unsafe_allow_html=True)
+            else:
+                st.caption("Bu öğrencinin henüz seviye verisi yok. İlk notunuzda bir konuda seviye testi çözmesini önerebilirsiniz.")
+
+            st.markdown(f"#### Bu Haftanın Notu · {week_label(this_week)}")
+            prev = next((n for n in db.coach_notes_for_student(sel, 5) if n["week"] == this_week and int(n["coach_id"]) == cid), None)
+            note_txt = st.text_area("Öğrenciye ve veliye not", value=prev["note"] if prev else "", height=130, key=f"cn_{sel}_{this_week}",
+                                    placeholder="Bu hafta neyi iyi yaptı, nerede zorlandı, gelecek hafta ne yapmalı?")
+            if st.button("Notu kaydet", type="primary", key=f"cn_save_{sel}"):
+                try:
+                    db.save_coach_note(cid, sel, this_week, note_txt)
+                    record_activity("Koç Paneli", f"{stu['name']} için haftalık not yazıldı")
+                    st.success("Not kaydedildi; öğrenci ve veli görebilir.")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+            st.markdown("#### Ders ya da Video Gönder")
+            opts: List[Tuple[str, int, str]] = [("ders", l["id"], f"✏️ {l['title']} · {db.LEVEL_LABELS.get(l.get('seviye') or '', '—')}")
+                                                for l in db.owner_lessons(cid) if l["status"] == "onayli"]
+            opts += [("video", v["id"], f"🎬 {v['title']} · {db.LEVEL_LABELS.get(v.get('seviye') or '', '—')}") for v in db.owner_videos(cid)]
+            if not opts:
+                st.caption("Göndermek için önce Animasyonlu Ders sayfasında ders hazırlayıp onaylayın ya da video ekleyin.")
+            else:
+                gi = st.selectbox("İçerik", list(range(len(opts))), format_func=lambda i: opts[i][2], key=f"cg_pick_{sel}")
+                g_note = st.text_input("Kısa not (isteğe bağlı)", key=f"cg_note_{sel}", placeholder="Örn: Önce bunu izle, sonra 10 soru çöz.")
+                if st.button("Gönder", key=f"cg_send_{sel}"):
+                    try:
+                        n_sent = db.send_item_to_students(cid, [sel], opts[gi][0], opts[gi][1], g_note)
+                        st.success("Gönderildi." if n_sent else "Bu içerik öğrenciye zaten gönderilmiş.")
+                    except ValueError as exc:
+                        st.error(str(exc))
+            with st.expander("Önceki notlarım"):
+                for n in db.coach_notes_for_student(sel):
+                    if int(n["coach_id"]) == cid:
+                        st.markdown(f"**{html.escape(week_label(n['week']))}**")
+                        st.write(n["note"])
 
 elif current_page == "Profilim & Rozetler":
     pf_l, pf_r = st.columns([1, 1], gap="large")
