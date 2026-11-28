@@ -6552,31 +6552,23 @@ LANDING_FEATURES: List[Tuple[str, str, str, str]] = [
 
 LANDING_FAQ: List[Tuple[str, str]] = [
     ("Ücretli mi?",
-     "Pilot döneminde öğretmenler için ücretsiz deneme sunuyoruz; kart bilgisi istenmez. Kurumlar için "
-     "öğrenci sayısına göre teklif hazırlıyoruz."),
+     "Pilot döneminde öğretmen hesabı ücretsizdir; kart bilgisi istenmez. Veli hesabı da ücretsizdir. Bireysel öğrenci "
+     "paketlerinin fiyatları Fiyatlar bölümünde yazar; satın alımdan sonraki 14 gün içinde, kota hiç kullanılmadıysa bedelin "
+     "tamamı iade edilir."),
     ("Yapay zekânın ürettiği sorular doğru mu?",
-     "Yapay zekâ hata yapabilir. Bu yüzden her soru önce taslak olarak gelir; siz okuyup düzeltmeden ve "
-     "onaylamadan öğrencilere gitmez."),
-    ("Öğrenciler sisteme nasıl katılır?",
-     "Sınıf kodunu paylaşırsınız ya da öğrenci listesini yapıştırırsınız. E-postası olmayan öğrencilere giriş "
-     "bilgisi ve geçici şifre üretilir, siz dağıtırsınız."),
-    ("Veriler nerede saklanır?",
-     "Bulut veritabanında, şifreli bağlantıyla saklanır; şifreler tek yönlü olarak şifrelenir. Hangi verinin "
-     "neden işlendiği KVKK Aydınlatma Metni'nde yazar."),
+     "Yapay zekâ hata yapabilir. Bu yüzden öğretmenin verdiği ödevlerde her soru önce taslak olarak gelir; öğretmen okuyup "
+     "düzeltmeden ve onaylamadan öğrenciye gitmez. Bireysel paketlerde ise sorular öğretmen onayından geçmeden üretilir."),
     ("Veli olarak ne görürüm?",
      "Ücretsiz veli hesabı açıp çocuğunuzun Profil sayfasındaki 6 haneli bağlantı koduyla hesapları eşleştirirsiniz. "
-     "Veli Takip Paneli'nde çalışma günlerini, çözülen soru sayısını, doğru-yanlış dağılımını ve zorlandığı kazanımları görürsünüz. "
-     "Yalnızca kendi çocuğunuzun bilgilerini görebilirsiniz."),
+     "Çalışma günlerini, çözülen soru sayısını, doğru-yanlış dağılımını ve zorlandığı kazanımları görürsünüz; "
+     "yalnızca kendi çocuğunuzu."),
     ("Çocuğumun öğretmeni bu sistemi kullanmıyor; yine de kullanabilir miyiz?",
-     "Evet. Bireysel paketlerle çocuğunuz fotoğrafla soru çözümü, mini deneme, hata defteri ve haftalık çalışma planını kullanabilir. "
-     "Tüm paketlerin fiyatları Fiyatlar bölümündeki listede yazar. Bu paketlerde yapay zekâ soruları öğretmen onayından geçmeden üretir; "
-     "öğretmen onayı, öğretmenin verdiği ödevler için geçerlidir."),
-    ("Aboneliği iptal edip iade alabilir miyim?",
-     "Satın alma tarihinden itibaren 14 gün içinde cayma hakkınız vardır. Paketin kotası hiç kullanılmadıysa bedelin tamamı, "
-     "Öğretmene Sor kredilerinde ise kullanılmamış kredilerin bedeli iade edilir. Ayrıntılar sayfanın altındaki İptal ve İade Koşulları'nda."),
-    ("Çocuğumun verilerinin silinmesini isteyebilir miyim?",
-     "Evet. Veli olarak çocuğunuz adına verilere erişme, düzeltme ve silinmesini isteme haklarınızı KVKK Aydınlatma Metni'ndeki "
-     "başvuru yoluyla kullanabilirsiniz."),
+     "Evet. Bireysel paketlerle çocuğunuz fotoğrafla soru çözümü, mini deneme, hata defteri ve haftalık çalışma planını "
+     "kullanabilir."),
+    ("Çocuğumun verileri güvende mi?",
+     "Veriler bulut veritabanında, şifreli bağlantıyla saklanır; şifreler tek yönlü şifrelenir. 18 yaşından küçük öğrenciler "
+     "platformu velilerinin bilgisi ve izniyle kullanır. Çocuğunuz adına verilere erişme, düzeltme ve silinmesini isteme "
+     "haklarınızı KVKK Aydınlatma Metni'ndeki başvuru yoluyla kullanabilirsiniz."),
     ("Kurum olarak nasıl kullanırız?",
      "Öğretmenleriniz tek tek ücretsiz başlayabilir. Kurum genelinde kullanım, ortak soru hakkı ve kurum logolu "
      "çıktılar için bize yazın; birlikte bir pilot planlayalım."),
@@ -6740,21 +6732,6 @@ def render_landing() -> None:
     with hero_r:
         st.markdown(_lp_app_window(), unsafe_allow_html=True)
 
-    # ---------- Kimler için ----------
-    st.markdown(
-        """
-        <div class="lp lp-section">
-            <div class="lp-aud">
-                <div><h3>Öğretmenler</h3><p>Soru hazırlamaya harcadığınız saatleri azaltın; ödevi verin, sonucu kazanım bazında görün.</p></div>
-                <div><h3>Etüt Merkezleri ve Dershaneler</h3><p>Tüm şubelerde aynı ödev ve rapor düzeni; velilere kurumunuzun adıyla düzenli bilgi.</p></div>
-                <div><h3>Okullar</h3><p>Zümre öğretmenleri ortak soru bankası kurar; LGS ve YKS hazırlığı dönem boyunca izlenir.</p></div>
-                <div><h3>Veliler</h3><p>Çocuğunuzun hangi konuda zorlandığını haftalık özetle görün; <a href="#veliler">veliler için ayrıntılar</a>.</p></div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     # ---------- Soru onayı ----------
     st.markdown('<div class="lp-section"></div>', unsafe_allow_html=True)
     qa_l, qa_r = st.columns([1.1, 1.0], gap="large", vertical_alignment="center")
@@ -6778,14 +6755,12 @@ def render_landing() -> None:
         st.markdown(
             """
             <div class="lp">
-                <div class="lp-kicker">Öğretmen Onayı</div>
+                <div class="lp-kicker" id="nasil-calisir">Nasıl Çalışır?</div>
                 <h2 class="lp-h2">Yapay Zekâ Hazırlar, Son Söz Sizindir.</h2>
-                <p class="lp-sub">Üretilen her soru önce taslak olarak bankanıza düşer. Okursunuz, gerekirse kökü ya da
-                şıkları düzeltirsiniz, doğru cevabı işaretleyip onaylarsınız. Öğrencilere yalnızca onayladığınız sorular gider.</p>
                 <ul class="lp-checks">
-                    <li>Cevap anahtarı okunamayan soru onaylanamaz</li>
-                    <li>Kendi yazdığınız soruları da bankaya ekleyin</li>
-                    <li>Onaylı sorulardan ödev, kitapçık ve optik form</li>
+                    <li><b>Üretin:</b> sınıf, branş ve kazanımı seçin; yapay zekâ taslak soruları hazırlar.</li>
+                    <li><b>Onaylayın:</b> okuyup düzeltin; öğrenciye yalnızca onayladığınız soru gider.</li>
+                    <li><b>Ödev verin:</b> sonuçlar kazanım bazında size, haftalık özet veliye gelir.</li>
                 </ul>
             </div>
             """,
@@ -6804,11 +6779,6 @@ def render_landing() -> None:
                 <div><h3>2 · Haftalık özeti alın</h3><p>Çalışma günleri, çözülen soru, doğru-yanlış dağılımı ve zayıf kazanımlar. Öğretmen kullanıyorsa özet e-posta ya da WhatsApp ile de gelir.</p></div>
                 <div><h3>3 · Yalnızca kendi çocuğunuz</h3><p>Veli hesabı yalnızca bağlı olduğu öğrenciyi görür; sınıftaki diğer öğrencilerin bilgisi size, sizinki onlara görünmez.</p></div>
             </div>
-            <div class="lp-parent-note">
-                <b>18 yaşından küçük öğrenciler</b> platformu velilerinin bilgisi ve izniyle kullanır; öğrenci kayıt olurken bunu ayrıca onaylar.
-                Çocuğunuz adına verilerine erişme, düzeltme ve silinmesini isteme haklarınızı KVKK Aydınlatma Metni'ndeki başvuru yoluyla kullanabilirsiniz.
-                Öğretmenin verdiği ödevlerde yapay zekânın hazırladığı her soru öğretmen onayından geçer.
-            </div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -6818,26 +6788,6 @@ def render_landing() -> None:
         if st.button("Ücretsiz veli hesabı aç", key="lp_parent_register", width="stretch"):
             st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli"]
             st.session_state["lp_auth_mode"] = "register"
-
-    # ---------- Nasıl çalışır ----------
-    st.markdown(
-        """
-        <div class="lp lp-section lp-center" id="nasil-calisir">
-            <div class="lp-kicker">Nasıl Çalışır?</div>
-            <h2 class="lp-h2">Üç Adımda İlk Ödeviniz Hazır</h2>
-            <p class="lp-sub">Hazırlık saatler değil dakikalar sürer; kontrol her zaman sizde kalır.</p>
-        </div>
-        <div class="lp lp-steps">
-            <div class="lp-step"><div class="lp-step-num">1</div><h3>Soruları Üretin</h3>
-                <p>Sınıf düzeyi, branş ve kazanımı seçin. Yapay zekâ çeldiricileriyle birlikte taslak soruları hazırlar.</p></div>
-            <div class="lp-step"><div class="lp-step-num">2</div><h3>Kontrol Edin, Onaylayın</h3>
-                <p>Her soruyu okuyun, gerekirse düzeltin, doğru cevabı işaretleyin. Onaylı sorular bankanızda birikir.</p></div>
-            <div class="lp-step"><div class="lp-step-num">3</div><h3>Ödev Verin, Raporu Alın</h3>
-                <p>Seçtiğiniz soruları sınıfa atayın ya da yazdırın. Sonuçlar kazanım bazında rapora, özeti velilere gider.</p></div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
 
     # ---------- Özellikler (gri bant) ----------
     with st.container(key="lp_band_feat"):
@@ -6987,25 +6937,6 @@ def render_landing() -> None:
             """,
             unsafe_allow_html=True,
         )
-
-    # ---------- Güven ----------
-    st.markdown(
-        """
-        <div class="lp lp-section">
-            <div class="lp-trust">
-                <div><b>Öğretmen Onayı</b><span>Yapay zekânın ürettiği hiçbir soru, siz onaylamadan öğrenciye gitmez.</span></div>
-                <div><b>KVKK'ya Uygun İşleyiş</b><span>Hangi verinin neden işlendiği aydınlatma metninde açıkça yazar.</span></div>
-                <div><b>Güvenli Saklama</b><span>Şifreli bağlantı; şifreler tek yönlü şifrelenerek saklanır.</span></div>
-                <div><b>Herkes Kendi Ekranında</b><span>Öğretmen yalnızca kendi sınıfını, veli yalnızca kendi çocuğunu görür.</span></div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    _k1, _k2 = st.columns([1, 5])
-    with _k1:
-        if st.button("KVKK Aydınlatma Metni →", key="lp_kvkk_trust"):
-            st.session_state["lp_kvkk_open"] = True
 
     # ---------- SSS ----------
     st.markdown(
