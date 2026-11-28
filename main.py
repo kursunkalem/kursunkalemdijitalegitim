@@ -193,6 +193,12 @@ CREATE TABLE IF NOT EXISTS help_credit_ledger (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_credit_user ON help_credit_ledger (user_id);
+CREATE TABLE IF NOT EXISTS user_prefs (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    theme TEXT NOT NULL DEFAULT 'acik',
+    font_size TEXT NOT NULL DEFAULT 'normal',
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS teacher_profiles (
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     org_name TEXT,
@@ -215,7 +221,7 @@ def _now() -> str:
 _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "classes",
            "class_members", "assignments", "submissions", "payments", "report_log",
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
-           "help_credit_ledger"]
+           "help_credit_ledger", "user_prefs"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -800,6 +806,26 @@ def class_parents(class_id: int) -> List[Dict[str, Any]]:
     )
 
 
+UI_THEMES = ("acik", "gece", "kagit")
+UI_FONTS = ("normal", "buyuk")
+
+
+def get_prefs(user_id: int) -> Dict[str, str]:
+    row = _q("SELECT theme, font_size FROM user_prefs WHERE user_id = ?", (user_id,), one=True)
+    return {"theme": (row or {}).get("theme") or "acik", "font_size": (row or {}).get("font_size") or "normal"}
+
+
+def save_prefs(user_id: int, theme: str, font_size: str) -> None:
+    if theme not in UI_THEMES or font_size not in UI_FONTS:
+        raise ValueError("Geçersiz görünüm ayarı.")
+    _x(
+        "INSERT INTO user_prefs (user_id, theme, font_size, updated_at) VALUES (?,?,?,?) "
+        "ON CONFLICT(user_id) DO UPDATE SET theme = excluded.theme, font_size = excluded.font_size, "
+        "updated_at = excluded.updated_at",
+        (user_id, theme, font_size, _now()),
+    )
+
+
 def get_teacher_profile(user_id: int) -> Dict[str, Any]:
     row = _q("SELECT * FROM teacher_profiles WHERE user_id = ?", (user_id,), one=True)
     return row or {"user_id": user_id, "org_name": "", "signature": ""}
@@ -1303,6 +1329,8 @@ db = SimpleNamespace(
     ROLES=ROLES,
     ROLE_LABELS=ROLE_LABELS,
     SCHEMA_VERSION=SCHEMA_VERSION,
+    UI_FONTS=UI_FONTS,
+    UI_THEMES=UI_THEMES,
     activity_days=activity_days,
     add_bank_questions=add_bank_questions,
     add_exam_result=add_exam_result,
@@ -1337,6 +1365,7 @@ db = SimpleNamespace(
     get_help_image=get_help_image,
     get_help_request=get_help_request,
     get_payment=get_payment,
+    get_prefs=get_prefs,
     get_teacher_profile=get_teacher_profile,
     get_user=get_user,
     get_user_by_email=get_user_by_email,
@@ -1369,6 +1398,7 @@ db = SimpleNamespace(
     remove_member=remove_member,
     report_already_sent=report_already_sent,
     reset_password_with_code=reset_password_with_code,
+    save_prefs=save_prefs,
     save_state=save_state,
     save_teacher_profile=save_teacher_profile,
     set_bank_status=set_bank_status,
@@ -1731,6 +1761,8 @@ try:
 
     if not os.path.exists(".streamlit/config.toml"):
         _st_config.set_option("theme.primaryColor", "#1D4ED8")
+        # Bilgisayarı koyu modda olan ziyaretçide yarım yamalak koyu görünüm olmasın; koyu tema kendi seçeneğimiz
+        _st_config.set_option("theme.base", "light")
         # Ziyaretçiye geliştirici menüsü ve hata ayrıntısı gösterilmez (asıl ayar config.toml'da)
         _st_config.set_option("client.toolbarMode", "minimal")
         _st_config.set_option("client.showErrorDetails", "none")
@@ -6617,6 +6649,47 @@ if is_solver(USER):
 if is_team_admin(USER):
     ALLOWED_PAGES.append("Ekip Raporu")
 
+# ---------------- Görünüm tercihi (tema + yazı boyutu) ----------------
+UI_THEME_LABELS = {"acik": "Açık", "gece": "Gece", "kagit": "Kâğıt"}
+UI_FONT_LABELS = {"normal": "Normal", "buyuk": "Büyük"}
+UI_THEME_CSS = {
+    "acik": "",
+    # Gece: tüm sayfa koyulaştırılır, fotoğraflar ve ödeme formu eski haline döndürülür
+    "gece": """
+html { filter: invert(0.9) hue-rotate(180deg); background: #0B0F19; }
+img, video, iframe, picture, [data-testid="stImage"] img, [data-testid="stVideo"] {
+    filter: invert(1) hue-rotate(180deg);
+}
+""",
+    # Kâğıt: sıcak krem tonlar, daha düşük kontrast
+    "kagit": """
+html { filter: sepia(0.3) brightness(0.98) contrast(0.96); }
+""",
+}
+UI_FONT_CSS = {"normal": "", "buyuk": "html { font-size: 18px !important; }"}
+
+if st.session_state.get("_prefs_uid") != USER["id"]:
+    _prefs_row = db.get_prefs(USER["id"])
+    st.session_state["ui_theme"] = _prefs_row["theme"]
+    st.session_state["ui_font"] = _prefs_row["font_size"]
+    st.session_state["_prefs_uid"] = USER["id"]
+
+_ui_css = UI_THEME_CSS.get(st.session_state.get("ui_theme", "acik"), "") + UI_FONT_CSS.get(st.session_state.get("ui_font", "normal"), "")
+if _ui_css:
+    st.markdown(f"<style>{_ui_css}</style>", unsafe_allow_html=True)
+
+
+def _save_ui_prefs() -> None:
+    theme_lbl = st.session_state.get("ui_theme_ctl")
+    font_lbl = st.session_state.get("ui_font_ctl")
+    theme = next((k for k, v in UI_THEME_LABELS.items() if v == theme_lbl), st.session_state.get("ui_theme", "acik"))
+    font = next((k for k, v in UI_FONT_LABELS.items() if v == font_lbl), st.session_state.get("ui_font", "normal"))
+    st.session_state["ui_theme"], st.session_state["ui_font"] = theme, font
+    try:
+        db.save_prefs(USER["id"], theme, font)
+    except Exception:
+        pass
+
 # ==============================================================================
 # SESSION STATE BAŞLATMA & KALICI VERİ YÜKLEME
 # ==============================================================================
@@ -6830,6 +6903,19 @@ with st.sidebar:
         </div>
         """,
         unsafe_allow_html=True,
+    )
+
+    st.markdown(f'<div class="kp-nav-title">{tr_upper("Görünüm")}</div>', unsafe_allow_html=True)
+    st.segmented_control(
+        "Tema", list(UI_THEME_LABELS.values()), default=UI_THEME_LABELS[st.session_state.get("ui_theme", "acik")],
+        key="ui_theme_ctl", on_change=_save_ui_prefs, label_visibility="collapsed",
+    )
+    st.segmented_control(
+        "Yazı boyutu", [f"Yazı: {v}" for v in UI_FONT_LABELS.values()],
+        default=f"Yazı: {UI_FONT_LABELS[st.session_state.get('ui_font', 'normal')]}",
+        key="ui_font_ctl_raw", on_change=lambda: (st.session_state.__setitem__(
+            "ui_font_ctl", str(st.session_state.get("ui_font_ctl_raw") or "").replace("Yazı: ", "")), _save_ui_prefs()),
+        label_visibility="collapsed",
     )
 
     if st.button("Çıkış yap", key="logout_btn", icon=":material/logout:", width="stretch"):
