@@ -7824,8 +7824,8 @@ LANDING_CSS = """
 .lp-hero-title span { color: #1D4ED8; }
 .lp-lead { font-size: 1.1rem; line-height: 1.65; color: #475569; max-width: 40rem; margin: 0 0 1.3rem 0; }
 .lp-checks { list-style: none; padding: 0; margin: 0 0 1.5rem 0; display: grid; gap: 0.45rem; }
-.lp-checks li { color: #334155; font-size: 0.95rem; display: flex; gap: 0.55rem; align-items: center; }
-.lp-checks li::before { content: ""; width: 18px; height: 18px; flex: none; border-radius: 50%; background: #DCFCE7
+.lp-checks li { color: #334155; font-size: 0.95rem; display: block; position: relative; padding-left: 1.75rem; line-height: 1.55; }
+.lp-checks li::before { content: ""; position: absolute; left: 0; top: 0.18rem; width: 18px; height: 18px; flex: none; border-radius: 50%; background: #DCFCE7
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2316A34A' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center/12px no-repeat; }
 
 .lp-section { margin-top: 4.5rem; }
@@ -8072,15 +8072,15 @@ LANDING_CSS = """
 /* Sizi Arayalım */
 .st-key-lp_contact { border: 1px solid #E2E8F0; border-radius: 20px; padding: 1.4rem; background: #F8FAFC; }
 .lp-quick { display: flex; flex-direction: column; gap: 0.7rem; }
-.lp-q { display: flex; align-items: center; gap: 0.8rem; padding: 0.9rem 1rem; border-radius: 16px; background: #FFFFFF;
+.lp-qc { display: flex; align-items: center; gap: 0.8rem; padding: 0.9rem 1rem; border-radius: 16px; background: #FFFFFF;
     border: 1px solid #E2E8F0; color: #0F172A !important; text-decoration: none !important; transition: transform .15s ease, border-color .15s ease; }
-.lp-q:hover { transform: translateY(-2px); border-color: #1D4ED8; }
-.lp-q i { font-style: normal; font-size: 1.5rem; width: 46px; height: 46px; border-radius: 14px; background: #EFF6FF;
+.lp-qc:hover { transform: translateY(-2px); border-color: #1D4ED8; }
+.lp-qc i { font-style: normal; font-size: 1.5rem; width: 46px; height: 46px; border-radius: 14px; background: #EFF6FF;
     display: flex; align-items: center; justify-content: center; flex: none; }
-.lp-q b { display: block; } .lp-q small { color: #64748B; }
-.lp-q-wa { background: #25D366; border-color: #25D366; color: #FFFFFF !important; }
-.lp-q-wa i { background: rgba(255, 255, 255, 0.2); } .lp-q-wa small { color: #ECFDF5; }
-.lp-q-wa:hover { border-color: #128C7E; background: #1EBE5B; }
+.lp-qc b { display: block; } .lp-qc small { color: #64748B; }
+.lp-qc-wa { background: #25D366; border-color: #25D366; color: #FFFFFF !important; }
+.lp-qc-wa i { background: rgba(255, 255, 255, 0.2); } .lp-qc-wa small { color: #ECFDF5; }
+.lp-qc-wa:hover { border-color: #128C7E; background: #1EBE5B; }
 .lp-tbadges { position: relative; overflow: hidden; margin-top: 2.2rem; border-radius: 22px; padding: 1.8rem 1.8rem 1.9rem;
     background: radial-gradient(circle at 88% -10%, rgba(250, 204, 21, 0.28), rgba(250, 204, 21, 0) 42%),
                 linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
@@ -9374,14 +9374,14 @@ def render_lp_contact() -> None:
             wa = _whatsapp_link()
             quick = []
             if wa:
-                quick.append(f'<a class="lp-q lp-q-wa" href="{html.escape(wa)}" target="_blank" rel="noopener">'
+                quick.append(f'<a class="lp-qc lp-qc-wa" href="{html.escape(wa)}" target="_blank" rel="noopener">'
                              f'<i>💬</i><span><b>WhatsApp\'tan Yazın</b><small>{html.escape(SUPPORT_PHONE)}</small></span></a>')
             if SUPPORT_PHONE:
                 tel = "".join(ch for ch in SUPPORT_PHONE if ch.isdigit() or ch == "+")
-                quick.append(f'<a class="lp-q" href="tel:{tel}"><i>📞</i><span><b>Bizi Arayın</b>'
+                quick.append(f'<a class="lp-qc" href="tel:{tel}"><i>📞</i><span><b>Bizi Arayın</b>'
                              f'<small>{html.escape(SUPPORT_PHONE)}</small></span></a>')
             if SUPPORT_EMAIL:
-                quick.append(f'<a class="lp-q" href="mailto:{SUPPORT_EMAIL}"><i>✉️</i><span><b>E-posta Gönderin</b>'
+                quick.append(f'<a class="lp-qc" href="mailto:{SUPPORT_EMAIL}"><i>✉️</i><span><b>E-posta Gönderin</b>'
                              f'<small>{SUPPORT_EMAIL}</small></span></a>')
             st.markdown(f'<div class="lp lp-quick">{"".join(quick)}</div>', unsafe_allow_html=True)
 
