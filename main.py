@@ -8172,12 +8172,69 @@ LANDING_CSS = """
 .st-key-lp_legal_links button:hover { color: #1D4ED8 !important; background: transparent !important; }
 .st-key-lp_legal_links button p { font-size: 0.88rem !important; text-align: left !important; margin: 0 !important; line-height: 1.4 !important; }
 .st-key-lp_legal_links [data-testid="stElementContainer"] { margin: 0 !important; }
+
+/* ===== Renk katmanı: logodan gelen palet (mavi, kalem sarısı, silgi pembesi, ödül turuncusu) ===== */
+.lp-kicker { display: inline-block; background: #DBEAFE; color: #1D4ED8 !important; border-radius: 999px; padding: 0.28rem 0.85rem; font-size: 0.85rem; }
+.lp-center .lp-h2::after { content: ""; display: block; width: 116px; height: 14px; margin: 0.55rem auto 0;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 14'%3E%3Cpath d='M4 9 Q 19 2 34 8 T 64 8 T 94 8 T 116 7' fill='none' stroke='%23FACC15' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+.lp-hero-title .lp-hl { background: linear-gradient(transparent 64%, #FDE68A 64%, #FDE68A 92%, transparent 92%); padding: 0 0.1em; }
+.lp-mascot { display: block; width: 64px; height: 74px; margin: 0 auto 0.4rem; animation: lpBob 3s ease-in-out infinite; }
+.lp-mascot.wave { animation: lpWave 2.8s ease-in-out infinite; transform-origin: 50% 90%; }
+@keyframes lpBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes lpWave { 0%, 60%, 100% { transform: rotate(0); } 70% { transform: rotate(-8deg); } 80% { transform: rotate(7deg); } 90% { transform: rotate(-3deg); } }
+@media (prefers-reduced-motion: reduce) { .lp-mascot { animation: none !important; } }
+/* Veliler: kalem sarısı zemin */
+#veliler { background: linear-gradient(180deg, #FFFBEB 0%, #FEF3C7 100%); border: 1px solid #FDE68A; border-radius: 24px; padding: 2.6rem 2rem 2.2rem; }
+#veliler .lp-kicker { background: #FDE68A; color: #92400E !important; }
+.lp-parent > div { border-top: 5px solid #FACC15; box-shadow: 0 10px 24px -18px rgba(146, 64, 14, 0.45); }
+.lp-parent > div:nth-child(2) { border-top-color: #F472B6; } .lp-parent > div:nth-child(3) { border-top-color: #1D4ED8; }
+/* Özellikler: açık mavi bant, her simge kendi renginde */
+.st-key-lp_band_feat { background: linear-gradient(180deg, #EFF6FF 0%, #F8FAFF 100%) !important; border-color: #DBEAFE !important; }
+.st-key-card_feat_0 .lp-feat-ico { background: #DBEAFE; color: #1D4ED8; }
+.st-key-card_feat_1 .lp-feat-ico { background: #FFEDD5; color: #C2410C; }
+.st-key-card_feat_2 .lp-feat-ico { background: #DCFCE7; color: #15803D; }
+.st-key-card_feat_3 .lp-feat-ico { background: #FCE7F3; color: #BE185D; }
+.st-key-card_feat_4 .lp-feat-ico { background: #EDE9FE; color: #6D28D9; }
+.st-key-card_feat_5 .lp-feat-ico { background: #CCFBF1; color: #0F766E; }
+[class*="st-key-card_feat_"] { transition: transform .18s ease, box-shadow .18s ease; }
+[class*="st-key-card_feat_"]:hover { transform: translateY(-3px); box-shadow: 0 16px 30px -22px rgba(29, 78, 216, 0.55); }
+/* Ücretsiz araçlar: mavi-sarı zemin */
+.st-key-lp_tools { background: linear-gradient(135deg, #EFF6FF 0%, #FFFFFF 55%, #FEF9C3 100%) !important; border-color: #BFDBFE !important; }
+#araclar .lp-kicker { background: #FEF08A; color: #854D0E !important; }
+/* Sizi Arayalım: silgi pembesi zemin */
+.st-key-lp_contact { background: linear-gradient(135deg, #FDF2F8 0%, #FFF7ED 100%) !important; border-color: #FBCFE8 !important; }
+#iletisim .lp-kicker { background: #FBCFE8; color: #9D174D !important; }
+/* Fiyatlar ve yasal metinler sade kalır */
+#fiyatlar .lp-kicker { background: #DCFCE7; color: #166534 !important; }
 """
 
 UI_THEME_CSS_LANDING = """
 html { filter: invert(0.9) hue-rotate(180deg); background: #0B0F19; }
 img, video, iframe, picture { filter: invert(1) hue-rotate(180deg); }
 """
+
+# Kutusuz maskot (gülen, el sallayan kalem): tanıtım sayfasındaki küçük görünümler için
+MASCOT_DATA_URI = "data:image/svg+xml;base64," + (
+    "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjYgMiA1MiA2MCIgd2lkdGg9IjEwNCIgaGVp"
+    "Z2h0PSIxMjAiPiA8ZWxsaXBzZSBjeD0iMzIiIGN5PSI1NiIgcng9IjEwIiByeT0iMiIgZmlsbD0iIzBGMTcyQSIgb3BhY2l0eT0i"
+    "LjI1Ii8+IDxnIHRyYW5zZm9ybT0icm90YXRlKC0xMCAzMiAzNCkiPiA8cmVjdCB4PSIyMi41IiB5PSI3IiB3aWR0aD0iMTkiIGhl"
+    "aWdodD0iOCIgcng9IjMuNSIgZmlsbD0iI0Y0NzJCNiIgc3Ryb2tlPSIjMEYxNzJBIiBzdHJva2Utd2lkdGg9IjIuNCIvPiA8cmVj"
+    "dCB4PSIyMiIgeT0iMTQiIHdpZHRoPSIyMCIgaGVpZ2h0PSI1IiBmaWxsPSIjQ0JENUUxIiBzdHJva2U9IiMwRjE3MkEiIHN0cm9r"
+    "ZS13aWR0aD0iMi40Ii8+IDxyZWN0IHg9IjIyLjUiIHk9IjE5IiB3aWR0aD0iMTkiIGhlaWdodD0iMjMiIGZpbGw9IiNGQUNDMTUi"
+    "IHN0cm9rZT0iIzBGMTcyQSIgc3Ryb2tlLXdpZHRoPSIyLjQiLz4gPHJlY3QgeD0iMjkiIHk9IjIwLjIiIHdpZHRoPSI2IiBoZWln"
+    "aHQ9IjIwLjYiIGZpbGw9IiNGREUwNDciIG9wYWNpdHk9Ii44Ii8+IDxwb2x5Z29uIHBvaW50cz0iMjIuNSw0MiA0MS41LDQyIDMy"
+    "LDU1IiBmaWxsPSIjRkRFN0IwIiBzdHJva2U9IiMwRjE3MkEiIHN0cm9rZS13aWR0aD0iMi40IiBzdHJva2UtbGluZWpvaW49InJv"
+    "dW5kIi8+IDxwb2x5Z29uIHBvaW50cz0iMjkuNiw1MS43IDM0LjQsNTEuNyAzMiw1NSIgZmlsbD0iIzBGMTcyQSIvPiA8cGF0aCBk"
+    "PSJNMjUuNiAyNy4ycTIuMi0yLjggNC40IDBNMzQgMjcuMnEyLjItMi44IDQuNCAwIiBzdHJva2U9IiMwRjE3MkEiIHN0cm9rZS13"
+    "aWR0aD0iMS45IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4gPGNpcmNsZSBjeD0iMjUuNCIgY3k9IjMxIiBy"
+    "PSIxLjciIGZpbGw9IiNGQjcxODUiIG9wYWNpdHk9Ii43NSIvPjxjaXJjbGUgY3g9IjM4LjYiIGN5PSIzMSIgcj0iMS43IiBmaWxs"
+    "PSIjRkI3MTg1IiBvcGFjaXR5PSIuNzUiLz4gPHBhdGggZD0iTTI4LjYgMzEuNnEzLjQgNCA2LjggMHoiIGZpbGw9IiNGQjcxODUi"
+    "IHN0cm9rZT0iIzBGMTcyQSIgc3Ryb2tlLXdpZHRoPSIxLjgiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4gPC9nPiA8cGF0aCBk"
+    "PSJNNDEgMjcuNXE3LjUtMiA5LTEyLjUiIHN0cm9rZT0iIzBGMTcyQSIgc3Ryb2tlLXdpZHRoPSI0LjYiIGZpbGw9Im5vbmUiIHN0"
+    "cm9rZS1saW5lY2FwPSJyb3VuZCIvPiA8cGF0aCBkPSJNNDEgMjcuNXE3LjUtMiA5LTEyLjUiIHN0cm9rZT0iI0ZBQ0MxNSIgc3Ry"
+    "b2tlLXdpZHRoPSIyLjIiIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPiA8Y2lyY2xlIGN4PSI1MCIgY3k9IjEz"
+    "LjQiIHI9IjIuNiIgZmlsbD0iI0ZERTdCMCIgc3Ryb2tlPSIjMEYxNzJBIiBzdHJva2Utd2lkdGg9IjEuNiIvPiA8L3N2Zz4="
+)
 
 LP_PENCIL_SVG = (
     '<svg class="lp-brand-pencil" viewBox="0 0 24 24" aria-hidden="true">'
@@ -9338,7 +9395,7 @@ def _notify_team_lead(name: str, phone: str, who: str, note: str) -> None:
 def render_lp_contact() -> None:
     """'Sizi Arayalım' bölümü: form + (numara girilmişse) WhatsApp ve telefon düğmeleri."""
     st.markdown(
-        '<div class="lp lp-section lp-center" id="iletisim"><div class="lp-kicker">Bize Ulaşın</div>'
+        f'<div class="lp lp-section lp-center" id="iletisim"><img class="lp-mascot wave" src="{MASCOT_DATA_URI}" alt=""/><div class="lp-kicker">Bize Ulaşın</div>'
         '<h2 class="lp-h2">Sorularınız mı Var? Sizi Arayalım.</h2>'
         '<p class="lp-sub">Numaranızı bırakın, eğitim danışmanımız size dönsün. Ya da hemen WhatsApp\'tan yazın.</p></div>',
         unsafe_allow_html=True)
@@ -9676,7 +9733,7 @@ def render_landing() -> None:
 
     # ---------- Ücretsiz araçlar ----------
     st.markdown(
-        '<div class="lp lp-section lp-center" id="araclar"><div class="lp-kicker">Ücretsiz Araçlar</div>'
+        f'<div class="lp lp-section lp-center" id="araclar"><img class="lp-mascot" src="{MASCOT_DATA_URI}" alt=""/><div class="lp-kicker">Ücretsiz Araçlar</div>'
         '<h2 class="lp-h2">Hesap Yapmadan Önce Bir Deneyin</h2>'
         '<p class="lp-sub">Sınava kalan süreyi görün, netinizi hesaplayın ya da çocuğunuzu ne kadar tanıdığınızı test edin. Kayıt gerekmez.</p></div>',
         unsafe_allow_html=True)
