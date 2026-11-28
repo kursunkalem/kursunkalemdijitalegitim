@@ -7824,6 +7824,113 @@ if COACH_PLAN_PRICE > 0:
     })
 
 
+# Sık sorulanlar: soruları kalemin etrafında yay şeklinde dizen, cevabı konuşma balonunda veren bölüm
+FAQ_WIDGET_HTML = r"""<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8">
+<style>
+*{box-sizing:border-box} body{margin:0;font-family:'Plus Jakarta Sans','Segoe UI',Arial,sans-serif;color:#0F172A;background:transparent}
+.wrap{position:relative;height:__ARC_H__px;max-width:1080px;margin:0 auto}
+.mascot{position:absolute;left:2%;top:50%;width:230px;height:300px;transform:translateY(-52%)}
+.q{position:absolute;left:0;top:0;transform:translateY(-50%);display:flex;align-items:center;gap:.55rem;max-width:560px;
+ background:#FFFFFF;border:1.5px solid #E2E8F0;border-radius:999px;padding:.55rem 1.05rem .55rem .55rem;font-size:.95rem;font-weight:600;
+ color:#0F172A;cursor:pointer;font-family:inherit;text-align:left;box-shadow:0 2px 0 rgba(15,23,42,.05);
+ opacity:0;animation:pop .45s cubic-bezier(.34,1.56,.64,1) forwards;transition:border-color .15s,box-shadow .15s,background .15s}
+.q:hover{border-color:#93C5FD;box-shadow:0 6px 16px rgba(29,78,216,.12)}
+.q .n{flex:0 0 28px;height:28px;border-radius:50%;background:#EFF6FF;color:#1D4ED8;font-size:.8rem;font-weight:800;display:flex;align-items:center;justify-content:center}
+.q.on{background:#1D4ED8;border-color:#1D4ED8;color:#FFFFFF} .q.on .n{background:#FACC15;color:#0F172A}
+@keyframes pop{from{opacity:0;transform:translateY(-50%) scale(.7)}to{opacity:1;transform:translateY(-50%) scale(1)}}
+.ans{position:relative;margin:.4rem auto 0 auto;max-width:860px;background:#FFFDF6;border:2px solid #0F172A;border-radius:18px;
+ padding:1rem 1.2rem 1.05rem 1.2rem;box-shadow:5px 5px 0 #FACC15;min-height:96px}
+.ans::before{content:"";position:absolute;left:58px;top:-14px;width:24px;height:24px;background:#FFFDF6;border-left:2px solid #0F172A;border-top:2px solid #0F172A;transform:rotate(45deg)}
+.ans b{display:block;font-size:1.02rem;margin-bottom:.35rem} .ans p{margin:0;color:#334155;line-height:1.6;font-size:.95rem}
+.ans.hint p{color:#64748B} .ans.fresh{animation:fresh .35s ease}
+@keyframes fresh{from{opacity:.2;transform:translateY(6px)}to{opacity:1;transform:none}}
+/* Kalem karakter */
+.body{transform-origin:50% 92%;animation:sway 3.2s ease-in-out infinite}
+@keyframes sway{0%,100%{transform:rotate(-2deg)}50%{transform:rotate(2deg)}}
+.arm{transform-origin:150px 150px;animation:scratch 1.1s ease-in-out infinite}
+@keyframes scratch{0%,100%{transform:rotate(0)}50%{transform:rotate(-14deg)}}
+.lid{transform-origin:center;animation:blink 4s infinite} @keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.1)}}
+.qm{font-family:'Baloo 2',Georgia,serif;font-weight:800;fill:#1D4ED8;opacity:0;animation:float 3s ease-in infinite}
+.qm.b{animation-delay:1s;fill:#DC2626} .qm.c{animation-delay:2s;fill:#16A34A}
+@keyframes float{0%{opacity:0;transform:translateY(10px)}20%{opacity:1}100%{opacity:0;transform:translateY(-34px)}}
+.happy .qm{display:none} .happy .arm{animation:none;transform:rotate(-38deg)} .happy .ex{display:block}
+.ex{display:none;animation:bump .5s ease} @keyframes bump{from{transform:scale(.3)}to{transform:scale(1)}}
+.eye-happy{display:none} .happy .eye-happy{display:block} .happy .eye-open{display:none}
+@media (max-width:760px){
+ .wrap{height:auto} .mascot{position:relative;left:auto;top:auto;transform:none;width:110px;height:140px;margin:0 auto;display:block}
+ .q{position:relative !important;left:auto !important;top:auto !important;transform:none;max-width:none;width:100%;margin:.35rem 0;
+    animation:none;opacity:1;font-size:.86rem;padding:.45rem .8rem .45rem .45rem;border-radius:16px}
+ .ans{margin:.2rem 0 .6rem 0} .ans::before{left:22px}
+}
+@media (prefers-reduced-motion:reduce){.body,.arm,.lid,.qm,.q{animation:none!important;opacity:1}}
+</style></head><body>
+<div class="wrap" id="wrap">
+ <svg class="mascot" id="mascot" viewBox="0 0 230 300" aria-hidden="true">
+  <text class="qm" x="150" y="52" font-size="34">?</text><text class="qm b" x="182" y="70" font-size="26">?</text><text class="qm c" x="124" y="40" font-size="22">?</text>
+  <text class="ex" x="160" y="58" font-size="44" font-weight="800" fill="#DC2626" font-family="Georgia,serif">!</text>
+  <ellipse cx="108" cy="288" rx="52" ry="8" fill="#0F172A" opacity=".08"/>
+  <g class="body">
+   <!-- silgi ve metal halka -->
+   <rect x="78" y="40" width="60" height="30" rx="12" fill="#F472B6" stroke="#0F172A" stroke-width="4"/>
+   <rect x="76" y="66" width="64" height="16" fill="#CBD5E1" stroke="#0F172A" stroke-width="4"/>
+   <!-- gövde -->
+   <rect x="78" y="80" width="60" height="150" fill="#FACC15" stroke="#0F172A" stroke-width="4"/>
+   <rect x="98" y="80" width="20" height="150" fill="#FDE047" opacity=".7"/>
+   <!-- ağaç kısmı ve uç -->
+   <polygon points="78,230 138,230 108,282" fill="#FDE7B0" stroke="#0F172A" stroke-width="4" stroke-linejoin="round"/>
+   <polygon points="100,268 116,268 108,282" fill="#0F172A"/>
+   <!-- yüz -->
+   <g class="eye-open"><g class="lid"><circle cx="96" cy="118" r="8" fill="#FFFFFF" stroke="#0F172A" stroke-width="3"/><circle cx="98" cy="116" r="3.6" fill="#0F172A"/></g>
+    <g class="lid"><circle cx="122" cy="118" r="8" fill="#FFFFFF" stroke="#0F172A" stroke-width="3"/><circle cx="124" cy="116" r="3.6" fill="#0F172A"/></g></g>
+   <g class="eye-happy"><path d="M88 120q8-10 16 0M114 120q8-10 16 0" stroke="#0F172A" stroke-width="3.5" fill="none" stroke-linecap="round"/></g>
+   <path d="M88 104l14-4M116 100l14 3" stroke="#0F172A" stroke-width="3.5" stroke-linecap="round"/>
+   <circle cx="88" cy="134" r="5" fill="#FB7185" opacity=".55"/><circle cx="130" cy="134" r="5" fill="#FB7185" opacity=".55"/>
+   <path id="mouth" d="M102 142q7 4 14 0" stroke="#0F172A" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+   <!-- kollar -->
+   <path d="M80 160q-22 10-26 32" stroke="#0F172A" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="54" cy="194" r="6" fill="#FDE7B0" stroke="#0F172A" stroke-width="3"/>
+   <g class="arm"><path d="M136 158q26-6 30-36" stroke="#0F172A" stroke-width="5" fill="none" stroke-linecap="round"/><circle cx="166" cy="120" r="6" fill="#FDE7B0" stroke="#0F172A" stroke-width="3"/></g>
+  </g>
+ </svg>
+</div>
+<div class="ans hint" id="ans"><b>Aklınıza takılan soruya tıklayın</b><p>Kalemimiz hemen cevaplasın.</p></div>
+<script>
+const FAQ = __DATA__;
+const wrap = document.getElementById("wrap"), ans = document.getElementById("ans"), mascot = document.getElementById("mascot");
+const esc = t => String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const btns = FAQ.map((f, k) => {
+  const b = document.createElement("button"); b.className = "q"; b.style.animationDelay = (0.08 * k) + "s";
+  b.innerHTML = `<span class="n">${k + 1}</span><span>${esc(f[0])}</span>`;
+  b.onclick = () => show(k); wrap.appendChild(b); return b;
+});
+function layout(){
+  if (window.innerWidth <= 760) return;
+  const H = wrap.clientHeight, W = wrap.clientWidth, n = btns.length;
+  const cx = Math.max(150, W * 0.02 + 115), cy = H / 2, ry = H / 2 - 30, rx = Math.min(W * 0.36, 360);
+  btns.forEach((b, k) => {   // kalemi saran yay: sorular eşit aralıklı, ortadaki en sağda
+    const y = n === 1 ? cy : 34 + k * (H - 68) / (n - 1), dy = (y - cy) / (H / 2);
+    b.style.left = (cx + 70 + rx * 0.62 * Math.sqrt(Math.max(0, 1 - dy * dy * 0.92))) + "px";
+    b.style.top = y + "px";
+  });
+}
+let timer = null;
+function show(k){
+  btns.forEach((b, j) => b.classList.toggle("on", j === k));
+  // telefonda cevap, tıklanan sorunun hemen altında açılır
+  if (window.innerWidth <= 760) btns[k].after(ans); else document.body.appendChild(ans);
+  ans.className = "ans fresh"; void ans.offsetWidth;
+  ans.innerHTML = `<b>${esc(FAQ[k][0])}</b><p>${esc(FAQ[k][1])}</p>`;
+  mascot.classList.add("happy"); clearTimeout(timer);
+  timer = setTimeout(() => mascot.classList.remove("happy"), 2600);
+}
+window.addEventListener("resize", layout); layout();
+</script></body></html>"""
+
+
+def faq_widget_html(items: List[Tuple[str, str]], arc_height: int = 520) -> str:
+    data = json.dumps([[q, a] for q, a in items], ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
+    return FAQ_WIDGET_HTML.replace("__DATA__", data).replace("__ARC_H__", str(int(arc_height)))
+
+
 STARS_CSS = """
 <style>
 .kp-stars { border: 1px solid #E2E8F0; border-radius: 14px; background: #FFFFFF; padding: 0.4rem 1rem 0.6rem 1rem; }
@@ -8316,19 +8423,15 @@ def render_landing() -> None:
         """,
         unsafe_allow_html=True,
     )
-    _fq_l, fq_mid, _fq_r = st.columns([1, 4, 1])
-    with fq_mid:
-        faq_items = list(LANDING_FAQ)
-        if COACH_PLAN_PRICE > 0:
-            faq_items.insert(3, (
-                "Koç öğretmen ne yapar?",
-                "Koçlu Takip paketinde çocuğunuza branşına ve sınıfına uygun bir koç öğretmen atanır. Koç her hafta sonuçlarına bakar, "
-                "seviyesine uygun ders ve video gönderir ve bir not yazar; notları siz de veli panelinde görürsünüz. Koç ile öğrenci "
-                "arasında platform dışı iletişim gerekmez; her koçun öğrenci sayısı sınırlıdır (varsayılan 20).",
-            ))
-        for q_text, a_text in faq_items:
-            with st.expander(q_text):
-                st.markdown(a_text)
+    faq_items = list(LANDING_FAQ)
+    if COACH_PLAN_PRICE > 0:
+        faq_items.insert(3, (
+            "Koç öğretmen ne yapar?",
+            "Koçlu Takip paketinde çocuğunuza branşına ve sınıfına uygun bir koç öğretmen atanır. Koç her hafta sonuçlarına bakar, "
+            "seviyesine uygun ders ve video gönderir ve bir not yazar; notları siz de veli panelinde görürsünüz. Koç ile öğrenci "
+            "arasında platform dışı iletişim gerekmez; her koçun öğrenci sayısı sınırlıdır (varsayılan 20).",
+        ))
+    embed_html(faq_widget_html(faq_items), 760)
 
     # ---------- Son çağrı: tek koyu bant, düğmeler içinde ----------
     with st.container(key="lp_cta_band"):
