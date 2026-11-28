@@ -301,6 +301,16 @@ CREATE TABLE IF NOT EXISTS class_lessons (
     shared_at TEXT NOT NULL,
     PRIMARY KEY (class_id, kind, item_id)
 );
+CREATE TABLE IF NOT EXISTS leads (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    who TEXT NOT NULL,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'yeni',
+    created_at TEXT NOT NULL,
+    handled_at TEXT
+);
 CREATE TABLE IF NOT EXISTS coach_week_winners (
     week TEXT PRIMARY KEY,
     coach_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -321,7 +331,7 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
            "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
            "topic_levels", "level_history", "remember_tokens", "student_items", "coach_profiles", "coach_assignments", "coach_notes",
-           "coach_week_winners"]
+           "coach_week_winners", "leads"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -1212,6 +1222,53 @@ def save_coach_note(coach_id: int, student_id: int, week: str, note: str) -> Non
 def coach_notes_for_student(student_id: int, limit: int = 12) -> List[Dict[str, Any]]:
     return _q("SELECT n.*, u.name AS coach_name FROM coach_notes n JOIN users u ON u.id = n.coach_id "
               "WHERE n.student_id = ? ORDER BY n.week DESC, n.id DESC LIMIT ?", (student_id, limit))
+
+
+# ------------------------------------------------------------------------------
+# "Sizi Arayalım" talepleri (tanıtım sayfasındaki form)
+# ------------------------------------------------------------------------------
+LEAD_WHO = ["Veli", "Öğretmen", "Öğrenci", "Kurum / Okul"]
+
+
+def normalize_tr_phone(phone: str) -> str:
+    """'0 (532) 123 45 67' / '+90 532…' -> '0532 123 45 67'; geçersizse boş metin."""
+    d = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    if d.startswith("90") and len(d) == 12:
+        d = "0" + d[2:]
+    if len(d) == 10 and d.startswith("5"):
+        d = "0" + d
+    if len(d) != 11 or not d.startswith("05"):
+        return ""
+    return f"{d[:4]} {d[4:7]} {d[7:9]} {d[9:]}"
+
+
+def save_lead(name: str, phone: str, who: str, note: str = "") -> int:
+    name = " ".join(str(name or "").split())[:80]
+    tel = normalize_tr_phone(phone)
+    if len(name) < 2:
+        raise ValueError("Lütfen adınızı yazın.")
+    if not tel:
+        raise ValueError("Lütfen geçerli bir cep telefonu numarası yazın (örn. 0532 123 45 67).")
+    recent = _q("SELECT COUNT(*) AS n FROM leads WHERE phone = ? AND created_at >= ?",
+                (tel, (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")), one=True)
+    if recent and int(recent["n"]) > 0:
+        raise ValueError("Bu numara için talebiniz zaten bize ulaştı; en kısa sürede arayacağız.")
+    return _insert_id("INSERT INTO leads (name, phone, who, note, status, created_at) VALUES (?,?,?,?,'yeni',?)",
+                      (name, tel, who if who in LEAD_WHO else "Veli", str(note or "").strip()[:500], _now()))
+
+
+def list_leads(status: Optional[str] = None, limit: int = 300) -> List[Dict[str, Any]]:
+    if status:
+        return _q("SELECT * FROM leads WHERE status = ? ORDER BY id DESC LIMIT ?", (status, limit))
+    return _q("SELECT * FROM leads ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def set_lead_status(lead_id: int, status: str) -> None:
+    _x("UPDATE leads SET status = ?, handled_at = ? WHERE id = ?", (status, _now() if status != "yeni" else None, lead_id))
+
+
+def delete_lead(lead_id: int) -> None:
+    _x("DELETE FROM leads WHERE id = ?", (lead_id,))
 
 
 def _winner_row(week: str) -> Optional[Dict[str, Any]]:
@@ -2236,6 +2293,12 @@ db = SimpleNamespace(
     coach_notes_for_student=coach_notes_for_student,
     coach_overview=coach_overview,
     coach_of_week=coach_of_week,
+    LEAD_WHO=LEAD_WHO,
+    save_lead=save_lead,
+    normalize_tr_phone=normalize_tr_phone,
+    list_leads=list_leads,
+    set_lead_status=set_lead_status,
+    delete_lead=delete_lead,
     recent_coach_winners=recent_coach_winners,
     save_lesson=save_lesson,
     get_lesson=get_lesson,
@@ -3040,8 +3103,20 @@ except Exception:  # eski Streamlit resmi kabul etmezse kalem emojisi
 
 BRAND_NAME = "KURŞUN KALEM DİJİTAL OKUL"
 # İletişim: kendi numaranı yazana kadar boş bırak; boşsa sitede telefon gösterilmez.
-SUPPORT_PHONE = ""  # örn. "0532 000 00 00"
+SUPPORT_PHONE = "0506 507 20 47"  # boş bırakılırsa sitede telefon ve WhatsApp gösterilmez
 SUPPORT_EMAIL = "destek@kursunkalemdijitalofis.com.tr"
+
+
+def _whatsapp_link(text: str = "Merhaba, Kurşun Kalem Dijital Okul hakkında bilgi almak istiyorum.") -> str:
+    """Telefon numarasından WhatsApp bağlantısı (0 ile başlayan Türkiye numarası 90'a çevrilir)."""
+    digits = "".join(ch for ch in SUPPORT_PHONE if ch.isdigit())
+    if not digits:
+        return ""
+    if digits.startswith("0"):
+        digits = "90" + digits[1:]
+    elif not digits.startswith("90"):
+        digits = "90" + digits
+    return f"https://wa.me/{digits}?text={urllib.parse.quote(text)}"
 
 
 def _support_phone_html() -> str:
@@ -3239,6 +3314,11 @@ LANDING_STATS: List[Tuple[str, str]] = []  # örn. [("1.250", "kayıtlı öğren
 # Tanıtım sayfasındaki "Ekibimiz" bölümü: doldurulunca görünür, boşken hiç gösterilmez.
 # örn. [{"ad": "Ayşe Yılmaz", "brans": "Matematik Öğretmeni", "deneyim": "12 yıl LGS hazırlık deneyimi"}]
 LANDING_TEAM: List[Dict[str, str]] = []
+# Veli / öğretmen yorumları: yalnızca GERÇEK ve izni alınmış yorumlar yazılır; boşken bölüm hiç görünmez.
+# örn. [{"metin": "Kızımın hangi konuda zorlandığını ilk kez net gördüm.", "kisi": "Ayşe H.", "rol": "8. sınıf velisi"}]
+LANDING_TESTIMONIALS: List[Dict[str, str]] = []
+# Taksit mesajı: iyzico anlaşmanızda taksit varsa yazın (örn. "Tüm paketlerde kredi kartına 6 taksit"); boşken görünmez.
+INSTALLMENT_NOTE = ""
 
 PAGES = [
     "Ana Sayfa",
@@ -7963,6 +8043,44 @@ LANDING_CSS = """
 .lp-me-chip svg { width: 58%; height: 58%; } .lp-me-chip.off { opacity: 0.55; }
 .lp-me-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; border-top: 1px solid #F1F5F9; padding-top: 0.8rem; }
 .lp-me-stats b { display: block; font-size: 1.15rem; color: #0F172A; } .lp-me-stats small { color: #64748B; font-size: 0.72rem; }
+/* Ücretsiz araçlar */
+.st-key-lp_tools { border: 1px solid #E2E8F0; border-radius: 20px; padding: 0.6rem 1.4rem 1.4rem; background: #FFFFFF;
+    box-shadow: 0 18px 40px -28px rgba(15, 23, 42, 0.35); }
+.lp-cd-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; margin-top: 0.6rem; }
+.lp-cd { border-radius: 18px; padding: 1.3rem 1.4rem; background: linear-gradient(135deg, #0F172A, #1E3A8A); color: #FFFFFF; }
+.lp-cd small { display: inline-block; font-weight: 800; font-size: 0.78rem; letter-spacing: 0.06em; color: #0F172A; background: #FACC15;
+    border-radius: 999px; padding: 0.15rem 0.6rem; }
+.lp-cd b { display: block; font-size: clamp(2.6rem, 5vw, 3.6rem); line-height: 1; margin: 0.6rem 0 0.2rem; color: #FFFFFF; font-weight: 800; }
+.lp-cd span { color: #CBD5E1; font-size: 0.95rem; } .lp-cd em { display: block; margin-top: 0.6rem; font-style: normal; color: #94A3B8; font-size: 0.8rem; }
+.lp-net-res { display: grid; grid-template-columns: 220px 1fr; gap: 1rem; align-items: start; margin-top: 0.8rem; }
+.lp-net-total { border-radius: 16px; padding: 1.1rem; background: #EFF6FF; border: 1px solid #BFDBFE; text-align: center; }
+.lp-net-total small { color: #1D4ED8; font-weight: 700; } .lp-net-total b { display: block; font-size: 2.6rem; color: #0F172A; line-height: 1.1; }
+.lp-net-total span { font-size: 0.8rem; color: #64748B; }
+.lp-net-tbl { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.lp-net-tbl th { text-align: left; color: #64748B; font-weight: 600; border-bottom: 1px solid #E2E8F0 !important; padding: 0.35rem; }
+.lp-net-tbl td { padding: 0.35rem; border-bottom: 1px solid #F1F5F9 !important; }
+.lp-quiz-res { margin-top: 0.8rem; border-radius: 16px; padding: 1rem 1.2rem; background: #FEF9C3; border: 1px solid #FDE047; }
+.lp-quiz-res b { font-size: 1.1rem; color: #0F172A; } .lp-quiz-res p { margin: 0.3rem 0 0; color: #334155; }
+@media (max-width: 900px) { .lp-cd-row, .lp-net-res { grid-template-columns: 1fr; } }
+/* Yorumlar */
+.lp-testi { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; text-align: left; }
+.lp-testi figure { margin: 0; border: 1px solid #E2E8F0; border-radius: 18px; padding: 1.2rem; background: #FFFFFF; }
+.lp-testi blockquote { margin: 0 0 0.8rem; color: #0F172A; font-size: 1rem; line-height: 1.55; }
+.lp-testi figcaption b { display: block; color: #0F172A; } .lp-testi figcaption span { color: #64748B; font-size: 0.85rem; }
+.lp-installment { margin-top: 0.6rem; display: inline-block; background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46;
+    border-radius: 999px; padding: 0.35rem 0.9rem; font-weight: 700; font-size: 0.9rem; }
+/* Sizi Arayalım */
+.st-key-lp_contact { border: 1px solid #E2E8F0; border-radius: 20px; padding: 1.4rem; background: #F8FAFC; }
+.lp-quick { display: flex; flex-direction: column; gap: 0.7rem; }
+.lp-q { display: flex; align-items: center; gap: 0.8rem; padding: 0.9rem 1rem; border-radius: 16px; background: #FFFFFF;
+    border: 1px solid #E2E8F0; color: #0F172A !important; text-decoration: none !important; transition: transform .15s ease, border-color .15s ease; }
+.lp-q:hover { transform: translateY(-2px); border-color: #1D4ED8; }
+.lp-q i { font-style: normal; font-size: 1.5rem; width: 46px; height: 46px; border-radius: 14px; background: #EFF6FF;
+    display: flex; align-items: center; justify-content: center; flex: none; }
+.lp-q b { display: block; } .lp-q small { color: #64748B; }
+.lp-q-wa { background: #25D366; border-color: #25D366; color: #FFFFFF !important; }
+.lp-q-wa i { background: rgba(255, 255, 255, 0.2); } .lp-q-wa small { color: #ECFDF5; }
+.lp-q-wa:hover { border-color: #128C7E; background: #1EBE5B; }
 .lp-tbadges { position: relative; overflow: hidden; margin-top: 2.2rem; border-radius: 22px; padding: 1.8rem 1.8rem 1.9rem;
     background: radial-gradient(circle at 88% -10%, rgba(250, 204, 21, 0.28), rgba(250, 204, 21, 0) 42%),
                 linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%);
@@ -9107,6 +9225,167 @@ def render_pencil_helper(user: Optional[Dict[str, Any]], page: str) -> None:
                         "Kişisel bilgilerini (şifre, adres, telefon) paylaşma.</div>", unsafe_allow_html=True)
 
 
+# ------------------------------------------------------------------------------
+# Tanıtım sayfası: ücretsiz araçlar (sınav sayacı, net hesaplama, veli mini testi)
+# Net kuralları: LGS'de 3 yanlış 1 doğruyu, YKS'de (TYT) 4 yanlış 1 doğruyu götürür.
+# Soru sayıları son resmî sınavlara göre; MEB/ÖSYM 2027 kılavuzunda değişirse burada güncellenir.
+# ------------------------------------------------------------------------------
+NET_EXAMS: Dict[str, Dict[str, Any]] = {
+    "LGS": {"penalty": 3, "tests": [("Türkçe", 20), ("Matematik", 20), ("Fen Bilimleri", 20),
+                                     ("T.C. İnkılap Tarihi", 10), ("Din Kültürü", 10), ("Yabancı Dil", 10)]},
+    "TYT": {"penalty": 4, "tests": [("Türkçe", 40), ("Temel Matematik", 40), ("Sosyal Bilimler", 20), ("Fen Bilimleri", 20)]},
+}
+PARENT_QUIZ = [
+    "Çocuğunuzun bu hafta kaç gün ders çalıştığını biliyor musunuz?",
+    "En çok zorlandığı konuyu söyleyebilir misiniz?",
+    "Son deneme ya da yazılısındaki sonucunu (net ya da puan) biliyor musunuz?",
+    "Hangi derste güçlü olduğunu ve neden güçlü olduğunu biliyor musunuz?",
+    "Öğretmeninin onun hakkındaki son görüşünü biliyor musunuz?",
+]
+PARENT_QUIZ_OPTS = {"Evet": 2, "Kısmen": 1, "Hayır": 0}
+
+
+def _tr_date(d: datetime) -> str:
+    months = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+    days = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+    return f"{d.day} {months[d.month - 1]} {d.year} {days[d.weekday()]}"
+
+
+def _lp_countdown_html() -> str:
+    cards = []
+    for label, target, sub in (("LGS", LGS_TARGET, "Liselere Geçiş Sınavı"), ("YKS · TYT", YKS_TARGET, "Üniversite Sınavı, 1. oturum")):
+        d, h, _m, _s = format_countdown(target)
+        cards.append(f'<div class="lp-cd"><small>{label}</small><b>{d}</b><span>gün {h} saat kaldı</span>'
+                     f'<em>{sub} · {_tr_date(target)}</em></div>')
+    return f'<div class="lp-cd-row">{"".join(cards)}</div>'
+
+
+def _tr_num(x: float) -> str:
+    return f"{x:.2f}".replace(".", ",")
+
+
+def _lp_net_tool() -> None:
+    exam = st.radio("Sınav", list(NET_EXAMS), horizontal=True, key="lp_net_exam", label_visibility="collapsed")
+    cfg = NET_EXAMS[exam]
+    with st.form(f"lp_net_form_{exam}", border=False):
+        vals = []
+        for row in range(0, len(cfg["tests"]), 2):
+            cols = st.columns(2, gap="large")
+            for j, (name, n_q) in enumerate(cfg["tests"][row:row + 2]):
+                with cols[j]:
+                    st.markdown(f"**{name}** <span style='color:#64748B;font-size:.85rem'>({n_q} soru)</span>", unsafe_allow_html=True)
+                    a, b = st.columns(2)
+                    dg = a.number_input("Doğru", 0, n_q, 0, key=f"lp_net_{exam}_{name}_d")
+                    yn = b.number_input("Yanlış", 0, n_q, 0, key=f"lp_net_{exam}_{name}_y")
+                    vals.append((name, n_q, int(dg), int(yn)))
+        go = st.form_submit_button("Netimi Hesapla", type="primary")
+    if go:
+        bad = [n for n, q, dg, yn in vals if dg + yn > q]
+        if bad:
+            st.error(f"{', '.join(bad)}: doğru ve yanlışın toplamı soru sayısını geçemez.")
+            return
+        rows, total = [], 0.0
+        for name, n_q, dg, yn in vals:
+            net = dg - yn / cfg["penalty"]
+            total += net
+            rows.append(f"<tr><td>{html.escape(name)}</td><td>{dg}</td><td>{yn}</td><td>{n_q - dg - yn}</td><td><b>{_tr_num(net)}</b></td></tr>")
+        lost = sum(yn for _n, _q, _d, yn in vals) / cfg["penalty"]
+        st.markdown(
+            f'<div class="lp lp-net-res"><div class="lp-net-total"><small>Toplam net</small><b>{_tr_num(total)}</b>'
+            f'<span>Yanlışlar yüzünden kaybedilen: {_tr_num(lost)} net</span></div>'
+            f'<table class="lp-net-tbl"><tr><th>Ders</th><th>D</th><th>Y</th><th>B</th><th>Net</th></tr>{"".join(rows)}</table></div>',
+            unsafe_allow_html=True)
+        st.caption(f"{exam}'de {cfg['penalty']} yanlış 1 doğruyu götürür; boş bırakılan soru neti düşürmez. Puan, "
+                   f"{'MEB' if exam == 'LGS' else 'ÖSYM'}'nin standart puan hesabıyla belirlendiği için burada yalnızca net hesaplanır.")
+
+
+def _lp_parent_quiz() -> None:
+    with st.form("lp_parent_quiz", border=False):
+        answers = [st.radio(f"{i + 1}. {q}", list(PARENT_QUIZ_OPTS), index=None, horizontal=True, key=f"lp_pq_{i}")
+                   for i, q in enumerate(PARENT_QUIZ)]
+        go = st.form_submit_button("Sonucumu Göster", type="primary")
+    if go:
+        if any(a is None for a in answers):
+            st.warning("Lütfen beş soruyu da cevaplayın.")
+            return
+        score = sum(PARENT_QUIZ_OPTS[a] for a in answers)
+        if score >= 8:
+            head, text = "Çocuğunuzu Çok İyi Tanıyorsunuz 👏", "Takibiniz güçlü. Haftalık özet ile bunu her hafta zahmetsizce sürdürebilirsiniz."
+        elif score >= 5:
+            head, text = "Fena Değil, Ama Boşluklar Var", ("Bazı şeyleri biliyorsunuz, bazılarını tahmin ediyorsunuz. Hangi konuda zorlandığını "
+                                                          "ve kaç gün çalıştığını görmek, doğru zamanda destek olmanızı sağlar.")
+        else:
+            head, text = "Pek Çok Şey Karnede Ortaya Çıkıyor", ("Bu çok yaygın; çoğu veli durumu ancak sınav sonucunda öğrenir. "
+                                                               "Çalışma günlerini ve zorlandığı konuları haftalık görmek her şeyi değiştirir.")
+        st.markdown(f'<div class="lp lp-quiz-res"><b>{score} / 10 · {head}</b><p>{text}</p></div>', unsafe_allow_html=True)
+        if st.button("Ücretsiz Veli Hesabı Açın", key="lp_pq_register", type="primary"):
+            st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli"]
+            st.session_state["lp_auth_mode"] = "register"
+            st.rerun()
+
+
+def _notify_team_lead(name: str, phone: str, who: str, note: str) -> None:
+    """Yeni arama talebini destek adresine e-postayla bildirir (SMTP ayarlıysa; değilse sessizce geçer)."""
+    try:
+        cfg = _smtp_cfg()
+        if reports.smtp_ready(cfg) and SUPPORT_EMAIL:
+            reports.send_email(cfg, SUPPORT_EMAIL, f"Yeni arama talebi: {name} ({who})",
+                               f"Ad: {name}\nTelefon: {phone}\nKim: {who}\nNot: {note or '-'}\n\nKayıtlar sayfasından takip edebilirsiniz.")
+    except Exception:
+        pass
+
+
+def render_lp_contact() -> None:
+    """'Sizi Arayalım' bölümü: form + (numara girilmişse) WhatsApp ve telefon düğmeleri."""
+    st.markdown(
+        '<div class="lp lp-section lp-center" id="iletisim"><div class="lp-kicker">Bize Ulaşın</div>'
+        '<h2 class="lp-h2">Sorularınız mı Var? Sizi Arayalım.</h2>'
+        '<p class="lp-sub">Numaranızı bırakın, eğitim danışmanımız size dönsün. Ya da hemen WhatsApp\'tan yazın.</p></div>',
+        unsafe_allow_html=True)
+    with st.container(key="lp_contact"):
+        c_form, c_quick = st.columns([1.5, 1], gap="large")
+        with c_form:
+            if st.session_state.get("lp_lead_sent"):
+                st.success("Talebiniz bize ulaştı. En kısa sürede sizi arayacağız. Teşekkür ederiz!")
+            else:
+                with st.form("lp_lead_form", border=False):
+                    f1, f2 = st.columns(2)
+                    l_name = f1.text_input("Adınız Soyadınız", max_chars=80)
+                    l_phone = f2.text_input("Cep Telefonunuz", placeholder="05xx xxx xx xx", max_chars=20)
+                    l_who = st.radio("Siz kimsiniz?", db.LEAD_WHO, horizontal=True)
+                    l_note = st.text_input("Notunuz (isteğe bağlı)", placeholder="Örn: 8. sınıf, LGS hazırlığı için bilgi almak istiyorum.",
+                                           max_chars=300)
+                    l_ok = st.checkbox("Bu numaradan aranmayı kabul ediyorum; KVKK Aydınlatma Metni'ni okudum.")
+                    l_go = st.form_submit_button("Beni Arayın", type="primary", width="stretch")
+                if l_go:
+                    if not l_ok:
+                        st.error("Sizi arayabilmemiz için onay kutusunu işaretleyin.")
+                    else:
+                        try:
+                            db.save_lead(l_name, l_phone, l_who, l_note)
+                            _notify_team_lead(l_name.strip(), db.normalize_tr_phone(l_phone), l_who, l_note)
+                            st.session_state["lp_lead_sent"] = True
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                        except Exception:
+                            st.error("Talebiniz şu an kaydedilemedi. Lütfen birazdan tekrar deneyin ya da bize WhatsApp'tan yazın.")
+        with c_quick:
+            wa = _whatsapp_link()
+            quick = []
+            if wa:
+                quick.append(f'<a class="lp-q lp-q-wa" href="{html.escape(wa)}" target="_blank" rel="noopener">'
+                             f'<i>💬</i><span><b>WhatsApp\'tan Yazın</b><small>{html.escape(SUPPORT_PHONE)}</small></span></a>')
+            if SUPPORT_PHONE:
+                tel = "".join(ch for ch in SUPPORT_PHONE if ch.isdigit() or ch == "+")
+                quick.append(f'<a class="lp-q" href="tel:{tel}"><i>📞</i><span><b>Bizi Arayın</b>'
+                             f'<small>{html.escape(SUPPORT_PHONE)}</small></span></a>')
+            if SUPPORT_EMAIL:
+                quick.append(f'<a class="lp-q" href="mailto:{SUPPORT_EMAIL}"><i>✉️</i><span><b>E-posta Gönderin</b>'
+                             f'<small>{SUPPORT_EMAIL}</small></span></a>')
+            st.markdown(f'<div class="lp lp-quick">{"".join(quick)}</div>', unsafe_allow_html=True)
+
+
 def render_landing() -> None:
     st.markdown(
         '<style>[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none;}'
@@ -9395,6 +9674,35 @@ def render_landing() -> None:
                             unsafe_allow_html=True,
                         )
 
+    # ---------- Ücretsiz araçlar ----------
+    st.markdown(
+        '<div class="lp lp-section lp-center" id="araclar"><div class="lp-kicker">Ücretsiz Araçlar</div>'
+        '<h2 class="lp-h2">Hesap Yapmadan Önce Bir Deneyin</h2>'
+        '<p class="lp-sub">Sınava kalan süreyi görün, netinizi hesaplayın ya da çocuğunuzu ne kadar tanıdığınızı test edin. Kayıt gerekmez.</p></div>',
+        unsafe_allow_html=True)
+    with st.container(key="lp_tools"):
+        t_cd, t_net, t_quiz = st.tabs(["⏳ Sınava Kaç Gün Kaldı?", "🧮 Net Hesaplama", "👪 Çocuğunuzu Ne Kadar Tanıyorsunuz?"])
+        with t_cd:
+            st.markdown(_lp_countdown_html(), unsafe_allow_html=True)
+            st.caption("Tarihler MEB ve ÖSYM'nin açıkladığı 2027 sınav takvimine göredir.")
+        with t_net:
+            _lp_net_tool()
+        with t_quiz:
+            st.caption("5 soru, yaklaşık 1 dakika. Cevaplarınız hiçbir yere kaydedilmez.")
+            _lp_parent_quiz()
+
+    # ---------- Yorumlar (yalnızca gerçek yorum girilince görünür) ----------
+    if LANDING_TESTIMONIALS:
+        quotes = "".join(
+            f'<figure><blockquote>“{html.escape(t.get("metin", ""))}”</blockquote>'
+            f'<figcaption><b>{html.escape(t.get("kisi", ""))}</b><span>{html.escape(t.get("rol", ""))}</span></figcaption></figure>'
+            for t in LANDING_TESTIMONIALS
+        )
+        st.markdown(
+            f'<div class="lp lp-section lp-center" id="yorumlar"><div class="lp-kicker">Yorumlar</div>'
+            f'<h2 class="lp-h2">Kullananlar Ne Diyor?</h2><div class="lp-testi">{quotes}</div></div>',
+            unsafe_allow_html=True)
+
     # ---------- Fiyatlar ----------
     st.markdown(
         """
@@ -9504,6 +9812,8 @@ def render_landing() -> None:
                 f"Öğretmene Sor'da ilk {HELP_FREE_TRIAL} soru ücretsizdir. Satın alma tarihinden itibaren 14 gün içinde, "
                 "paketin kotası hiç kullanılmadıysa bedelin tamamı iade edilir; ayrıntılar İptal ve İade Koşulları'nda."
             )
+            if INSTALLMENT_NOTE:
+                st.markdown(f'<div class="lp lp-installment">💳 {html.escape(INSTALLMENT_NOTE)}</div>', unsafe_allow_html=True)
 
     # ---------- Ekip (LANDING_TEAM doldurulunca görünür) ----------
     if LANDING_TEAM:
@@ -9543,6 +9853,9 @@ def render_landing() -> None:
         ))
     embed_html(faq_widget_html(faq_items), 760)
 
+    # ---------- Sizi Arayalım ----------
+    render_lp_contact()
+
     # ---------- Son çağrı: tek koyu bant, düğmeler içinde ----------
     with st.container(key="lp_cta_band"):
         cta_l, cta_r = st.columns([2.1, 1], vertical_alignment="center", gap="large")
@@ -9580,7 +9893,9 @@ def render_landing() -> None:
                     <a href="#veliler">Veliler İçin</a>
                     <a href="#ozellikler">Özellikler</a>
                     <a href="#fiyatlar">Fiyatlar</a>
+                    <a href="#araclar">Ücretsiz Araçlar</a>
                     <a href="#sss">Sık Sorulanlar</a>
+                    <a href="#iletisim">Sizi Arayalım</a>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -9600,6 +9915,8 @@ def render_landing() -> None:
                 contact_rows.append(f'<a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>')
             if _support_phone_html():
                 contact_rows.append(_support_phone_html())
+            if _whatsapp_link():
+                contact_rows.append(f'<a href="{html.escape(_whatsapp_link())}" target="_blank" rel="noopener">WhatsApp\'tan yazın →</a>')
             if demo_link:
                 contact_rows.append(f'<a href="{html.escape(demo_link)}">Kurumunuz için demo isteyin →</a>')
             st.markdown(
@@ -13370,6 +13687,31 @@ elif current_page == "Kayıtlar":
     if not is_team_admin(USER):
         st.error("Bu sayfayı yalnızca yöneticiler görebilir.")
         st.stop()
+    # ---- Arama talepleri (tanıtım sayfasındaki "Sizi Arayalım" formu) ----
+    new_leads = db.list_leads("yeni")
+    with st.expander(f"📞 Arama Talepleri · {len(new_leads)} yeni", expanded=bool(new_leads)):
+        show_all = st.toggle("Aranmış olanları da göster", key="leads_all")
+        leads = db.list_leads() if show_all else new_leads
+        if not leads:
+            st.info("Bekleyen arama talebi yok." if not show_all else "Henüz arama talebi gelmedi.")
+        for ld in leads:
+            with st.container(border=True):
+                lc1, lc2, lc3 = st.columns([3, 1.2, 1.2], vertical_alignment="center")
+                tel = "".join(ch for ch in ld["phone"] if ch.isdigit())
+                lc1.markdown(f"**{html.escape(ld['name'])}** · {html.escape(ld['who'])} · "
+                             f"[{html.escape(ld['phone'])}](tel:{tel}) · "
+                             f"<span style='color:#64748B'>{str(ld['created_at'])[:16].replace('T', ' ')}</span>"
+                             + (f"<br><span style='color:#475569'>{html.escape(ld['note'])}</span>" if ld.get("note") else ""),
+                             unsafe_allow_html=True)
+                if ld["status"] == "yeni":
+                    if lc2.button("Arandı", key=f"lead_done_{ld['id']}", icon=":material/call:", width="stretch"):
+                        db.set_lead_status(int(ld["id"]), "arandi")
+                        st.rerun()
+                else:
+                    lc2.caption(f"Arandı · {str(ld.get('handled_at') or '')[:10]}")
+                if lc3.button("Sil", key=f"lead_del_{ld['id']}", icon=":material/delete:", width="stretch"):
+                    db.delete_lead(int(ld["id"]))
+                    st.rerun()
     sig = db.user_signup_stats()
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Toplam kayıt", sig["total"])
