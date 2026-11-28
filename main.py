@@ -2211,8 +2211,22 @@ def payments_between(since: str, until: str, status: str = "success") -> List[Di
     return rows
 
 
-def mark_payment(token: str, status: str) -> None:
-    _x("UPDATE payments SET status = ?, verified_at = ? WHERE token = ?", (status, _now(), token))
+def mark_payment(token: str, status: str) -> bool:
+    """Bekleyen ödemenin durumunu değiştirir. Yalnızca ilk değiştiren True alır; böylece aynı ödeme iki kez işlenmez."""
+    return _x("UPDATE payments SET status = ?, verified_at = ? WHERE token = ? AND status = 'pending'",
+              (status, _now(), token)) > 0
+
+
+def recent_payments(limit: int = 200) -> List[Dict[str, Any]]:
+    rows = _q("SELECT p.token, p.user_id, p.amount, p.billing_cycle, p.plan_json, p.status, p.created_at, p.verified_at, "
+              "u.name AS user_name, u.email AS user_email FROM payments p LEFT JOIN users u ON u.id = p.user_id "
+              "ORDER BY p.created_at DESC LIMIT ?", (limit,))
+    for r in rows:
+        try:
+            r["plan"] = json.loads(r.pop("plan_json"))
+        except Exception:
+            r["plan"] = {}
+    return rows
 
 
 # ------------------------------------------------------------------------------
@@ -2359,6 +2373,7 @@ db = SimpleNamespace(
     log_report_sent=log_report_sent,
     mark_payment=mark_payment,
     payments_between=payments_between,
+    recent_payments=recent_payments,
     questions_to_text=questions_to_text,
     rate_help=rate_help,
     recent_exam_results=recent_exam_results,
@@ -5579,6 +5594,19 @@ def client_ip() -> str:
         return "127.0.0.1"
 
 
+APP_PUBLIC_URL = "https://kursunkalemdijitalokul.com.tr"
+
+
+def iyzico_callback_url() -> str:
+    """iyzico ödeme bitince kartı bu adrese POST eder. Streamlit POST kabul etmediği için araya küçük bir
+    yönlendirme fonksiyonu konur (Supabase Edge Function: iyzico-callback); o da ziyaretçiyi ?odeme=<token> ile siteye döndürür."""
+    return (_secret("iyzico.callback_url") or _secret("app_url") or APP_PUBLIC_URL).strip()
+
+
+def iyzico_is_live() -> bool:
+    return "sandbox" not in resolve_iyzico_config()[2]
+
+
 def initialize_iyzico_checkout(
     buyer_name: str,
     buyer_surname: str,
@@ -5613,7 +5641,7 @@ def initialize_iyzico_checkout(
         "currency": "TRY",
         "basketId": f"B28-{uuid.uuid4().hex[:12]}",
         "paymentGroup": "PRODUCT",
-        "callbackUrl": _secret("app_url", "https://kursunkalemdijitalofis.com.tr"),
+        "callbackUrl": iyzico_callback_url(),
         "enabledInstallments": [1, 2, 3, 6, 9, 12],
         "buyer": {
             "id": f"U{user.get('id', 0)}",
@@ -6544,7 +6572,6 @@ def build_commercial_brief_docx(
         f"Çanta Durumu: {summary['name']} ({summary['total_count']} Adet Paket)",
         f"Aylık Liste Toplamı: {summary['monthly_price']:,} ₺".replace(",", "."),
         f"Tercih Edilen Dönem: {billing_cycle}",
-        f"iyzico Taksit Planı: {installment} Taksit",
         f"Hesaplanan Toplam Tutar: {total_amount:,} ₺".replace(",", "."),
         f"Toplam Aylık Soru Kotası: {summary['monthly_quota']:,} Soru".replace(",", "."),
         f"Toplam Dijimentor Plan Kotası: {summary['coach_quota']} Plan / Ay",
@@ -6692,9 +6719,21 @@ def apply_paid_plan(payment: Dict[str, Any]) -> str:
     return "Paketin aktif!"
 
 
-def verify_pending_payment() -> Tuple[str, str]:
-    """Son bekleyen ödemeyi iyzico'dan sorgular. ('ok'|'failed'|'pending'|'none', mesaj)"""
-    pending_pay = db.latest_pending_payment(current_user_id())
+def verify_payment_token(token: str) -> Tuple[str, str]:
+    """iyzico'dan dönen token'ı doğrular (yalnızca ödemeyi başlatan kullanıcı için)."""
+    pay = db.get_payment(token)
+    if not pay or int(pay["user_id"]) != int(current_user_id() or 0):
+        return "none", "Bu ödeme bu hesaba ait görünmüyor. Ödemeyi başlattığınız hesapla giriş yapın."
+    if pay["status"] == "success":
+        return "done", "Bu ödeme zaten onaylandı ve hesabınıza işlendi."
+    if pay["status"] != "pending":
+        return "failed", "Bu ödeme tamamlanmadı. Kartınızdan çekim yapılmadıysa yeniden deneyebilirsiniz."
+    return verify_pending_payment(pay)
+
+
+def verify_pending_payment(pending_pay: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """Bekleyen ödemeyi iyzico'dan sorgular. ('ok'|'failed'|'pending'|'none', mesaj)"""
+    pending_pay = pending_pay or db.latest_pending_payment(current_user_id())
     if not pending_pay:
         return "none", "Bekleyen ödeme yok."
     try:
@@ -6707,7 +6746,8 @@ def verify_pending_payment() -> Tuple[str, str]:
         and float(chk.get("paidPrice") or 0) + 0.01 >= float(pending_pay["amount"])
     )
     if paid_ok:
-        db.mark_payment(pending_pay["token"], "success")
+        if not db.mark_payment(pending_pay["token"], "success"):
+            return "done", "Bu ödeme zaten onaylandı ve hesabınıza işlendi."
         msg = apply_paid_plan(pending_pay)
         record_activity("iyzico", f"Ödeme doğrulandı: {pending_pay['plan'].get('name', '')}")
         st.session_state.pop("iyzico_last_response", None)
@@ -6723,9 +6763,9 @@ def render_iyzico_form() -> None:
     if isinstance(iyz_res, dict) and iyz_res.get("status") == "success":
         pay_url = iyz_res.get("paymentPageUrl")
         if pay_url:
-            st.link_button("Güvenli iyzico ödeme sayfasını aç", str(pay_url), type="primary")
-        if iyz_res.get("checkoutFormContent"):
-            embed_html(str(iyz_res["checkoutFormContent"]), height=460)
+            st.link_button("🔒 Güvenli Ödeme Sayfasına Git (iyzico)", str(pay_url), type="primary")
+            st.caption("Kart bilgileriniz yalnızca iyzico'nun sayfasına girilir; bizim sitemizde saklanmaz. "
+                       "Ödeme bitince bu siteye otomatik döner ve paketiniz açılır.")
 
 
 def render_iyzico_simulator(
@@ -6738,16 +6778,17 @@ def render_iyzico_simulator(
     display_label = f"{package_name} ({bag_summary['total_count']} Paket)" if bag_summary["total_count"] > 0 else package_name
 
     st.markdown('<div class="kp-pay-box">', unsafe_allow_html=True)
-    st.markdown("#### iyzico Taksit & Ödeme Simülatörü")
-    st.caption("Dönem avantajı ve taksit planına göre tutarı hesaplayın, iyzico ödeme formu başlatın veya DOCX özet indirin.")
+    st.markdown("#### 🔒 Güvenli Ödeme")
+    st.caption("Ödeme iyzico altyapısıyla, 3D Secure ile alınır. Kart bilgileriniz bizim sitemizde saklanmaz.")
 
-    c1, c2, c3 = st.columns(3)
+    c1, c2 = st.columns([1.3, 1])
     with c1:
         billing_cycle = st.selectbox("Dönem Seçimi", ["Aylık Abonelik", "3 Aylık (%10 İndirim)", "Yıllık (%20 İndirim)"], key=f"cycle_{display_label}")
     with c2:
-        installment = st.selectbox("Taksit Sayısı (iyzico)", [1, 2, 3, 6, 9, 12], index=2, key=f"inst_{display_label}")
-    with c3:
-        card_brand = st.selectbox("Kart Programı", ["Bonus", "Maximum", "World", "Axess", "Paraf", "Diğer Banka Kartı"], key=f"card_{display_label}")
+        st.markdown(f'<div style="margin-top:1.9rem;font-size:.86rem;color:#475569">💳 '
+                    f'{html.escape(INSTALLMENT_NOTE) if INSTALLMENT_NOTE else "Taksit seçenekleri ödeme sayfasında kartınıza göre gösterilir."}</div>',
+                    unsafe_allow_html=True)
+    installment = 1
 
     if "3 Aylık" in billing_cycle:
         total_amount = round(effective_monthly * 3 * 0.90)
@@ -6756,13 +6797,13 @@ def render_iyzico_simulator(
     else:
         total_amount = effective_monthly
 
-    monthly_installment = total_amount / installment
-
     st.markdown("<div style='margin:0.65rem 0;'></div>", unsafe_allow_html=True)
     m1, m2, m3 = st.columns(3)
-    m1.metric("Toplam Tutar", f"{total_amount:,} ₺".replace(",", "."))
-    m2.metric(f"{installment} Taksit Aylık", f"{monthly_installment:,.2f} ₺".replace(",", " "))
-    m3.metric("Ödeme Altyapısı", f"iyzico • {card_brand}")
+    m1.metric("Ödenecek Tutar (KDV dahil)", f"{total_amount:,} ₺".replace(",", "."))
+    m2.metric("Dönem", billing_cycle.split(" (")[0])
+    m3.metric("Ödeme", "iyzico · 3D Secure")
+    if not iyzico_is_live():
+        st.info("Test modu: iyzico deneme ortamı açık, gerçek para çekilmez. Canlıya geçince bu uyarı kalkar.")
 
     st.markdown("<div style='margin:0.65rem 0;'></div>", unsafe_allow_html=True)
     _u = current_user() or {}
@@ -6781,7 +6822,7 @@ def render_iyzico_simulator(
     sub_ok = legal_consent_box({"name": f"{display_label} ({billing_cycle})", "price": int(total_amount)}, f"sub_{display_label}")
     btn_c1, btn_c2, btn_c3 = st.columns([1.8, 1.8, 1.1])
     with btn_c1:
-        if st.button("iyzico Ödeme Formu Başlat (API)", key=f"iyz_live_btn_{display_label}", type="primary", width="stretch",
+        if st.button("Ödemeye Geç", key=f"iyz_live_btn_{display_label}", type="primary", width="stretch", icon=":material/lock:",
                      disabled=not sub_ok):
             if total_amount <= 0:
                 st.warning("Ödeme başlatmak için önce çantanıza en az bir paket ekleyin.")
@@ -6807,7 +6848,7 @@ def render_iyzico_simulator(
                                       {**bag_summary, "consent": consent_record()})
                     record_activity("iyzico", f"{display_label} ({total_amount:,} ₺) ödeme formu açıldı".replace(",", "."))
                     st.session_state["iyzico_last_response"] = res_dict
-                    st.success("Ödeme formu hazır. Ödemeyi tamamladıktan sonra aşağıdan doğrulayın.")
+                    st.success("Güvenli ödeme sayfanız hazır. Aşağıdaki düğmeye basarak ödemeyi tamamlayın.")
                 else:
                     st.error(f"iyzico yanıtı: {res_dict.get('errorMessage', 'Bilinmeyen hata')}")
 
@@ -6837,7 +6878,7 @@ def render_iyzico_simulator(
             billing_cycle=billing_cycle,
             installment=int(installment),
             total_amount=int(total_amount),
-            extra_notes=f"Kart Programı: {card_brand}",
+            extra_notes="Ödeme altyapısı: iyzico (3D Secure)",
         )
         st.download_button(
             label="Özet DOCX",
@@ -6848,20 +6889,7 @@ def render_iyzico_simulator(
             width="stretch",
         )
 
-    iyz_res = st.session_state.get("iyzico_last_response")
-    if isinstance(iyz_res, dict) and iyz_res.get("status") == "success":
-        pay_url = iyz_res.get("paymentPageUrl")
-        form_html = iyz_res.get("checkoutFormContent")
-        if pay_url:
-            st.markdown(
-                f'<div style="margin-top:0.75rem;"><a href="{html.escape(str(pay_url))}" target="_blank">'
-                f'<button style="background:#2563EB;color:#FFFFFF;border:none;border-radius:8px;'
-                f'padding:0.55rem 1.15rem;font-weight:600;cursor:pointer;">'
-                f'Güvenli iyzico Ödeme Sayfasını Aç</button></a></div>',
-                unsafe_allow_html=True,
-            )
-        if form_html:
-            embed_html(str(form_html), height=460)
+    render_iyzico_form()
 
     st.markdown("</div>", unsafe_allow_html=True)
 
@@ -10013,7 +10041,17 @@ if not current_user():
         if _auto_user and not str(_auto_user["email"]).endswith(db.DELETED_EMAIL_DOMAIN):
             st.session_state["user"] = _auto_user
             st.rerun()
+# iyzico dönüşü: ödeme bitince ziyaretçi ?odeme=<token> ile siteye döner (Supabase'deki iyzico-callback fonksiyonu yönlendirir)
+if st.query_params.get("odeme"):
+    st.session_state["_pay_return"] = str(st.query_params.get("odeme"))[:200]
+    try:
+        del st.query_params["odeme"]
+    except Exception:
+        pass
 if not current_user():
+    if st.session_state.get("_pay_return"):
+        st.info("Ödemeniz için teşekkürler! Paketinizin açılması için ödemeyi başlattığınız hesapla giriş yapın; "
+                "ödeme otomatik olarak doğrulanacak.", icon=":material/verified:")
     render_landing()
     render_pencil_helper(None, "Tanıtım sayfası")
     st.stop()
@@ -10025,6 +10063,24 @@ if not _fresh_user:
     logout()
 st.session_state["user"] = _fresh_user
 USER: Dict[str, Any] = _fresh_user
+
+# Ödeme dönüşü ya da yarım kalmış ödeme: kullanıcıya sormadan iyzico'dan doğrula
+_pay_token = st.session_state.pop("_pay_return", None)
+if _pay_token:
+    try:
+        st.session_state["_pay_banner"] = verify_payment_token(_pay_token)
+    except Exception as _pay_exc:
+        st.session_state["_pay_banner"] = ("pending", f"Ödeme şu an doğrulanamadı, birazdan Paketler sayfasından tekrar deneyin. ({_pay_exc})")
+elif not st.session_state.get("_pay_auto_checked"):
+    st.session_state["_pay_auto_checked"] = True
+    try:
+        _pend = db.latest_pending_payment(USER["id"])
+        if _pend and str(_pend["created_at"]) >= (datetime.now() - timedelta(hours=6)).isoformat(timespec="seconds"):
+            _ps, _pm = verify_pending_payment(_pend)
+            if _ps == "ok":
+                st.session_state["_pay_banner"] = (_ps, _pm)
+    except Exception:
+        pass
 ROLE: str = USER["role"]
 ALLOWED_PAGES: List[str] = list(ROLE_PAGES.get(ROLE, PAGES))
 if is_solver(USER):
@@ -10348,6 +10404,17 @@ st.markdown(
 )
 
 current_page = st.session_state.active_page
+_banner = st.session_state.pop("_pay_banner", None)
+if _banner:
+    if _banner[0] == "ok":
+        st.success(f"Ödemeniz alındı, teşekkürler! {_banner[1]}", icon=":material/celebration:")
+        st.balloons()
+    elif _banner[0] == "done":
+        st.info(_banner[1])
+    elif _banner[0] == "failed":
+        st.error(_banner[1])
+    else:
+        st.warning(_banner[1])
 if current_page != "Ana Sayfa":
     render_page_strip(current_page)
 render_pencil_helper(USER, current_page)
@@ -12746,7 +12813,7 @@ elif current_page == "Öğretmene Sor":
                                           {"kind": "help_credits", "pack": sel_pack["id"], "credits": sel_pack["credits"],
                                            "name": f"Öğretmene Sor {sel_pack['name']}", "consent": consent_record()})
                         st.session_state["iyzico_last_response"] = res_dict
-                        st.success("Ödeme formu hazır. Ödedikten sonra 'Ödemeyi tamamladım' butonuna bas.")
+                        st.success("Güvenli ödeme sayfan hazır. Ödeme bitince siteye dönersin ve hakların otomatik eklenir.")
                     else:
                         st.error(f"iyzico yanıtı: {res_dict.get('errorMessage', 'Bilinmeyen hata')}")
             with pa2:
@@ -13744,6 +13811,23 @@ elif current_page == "Kayıtlar":
     if not is_team_admin(USER):
         st.error("Bu sayfayı yalnızca yöneticiler görebilir.")
         st.stop()
+    # ---- Ödemeler (iyzico) ----
+    _pays = db.recent_payments(200)
+    _ok_pays = [x for x in _pays if x["status"] == "success"]
+    _month0 = date.today().replace(day=1).isoformat()
+    with st.expander(f"💳 Ödemeler · bu ay {sum(int(x['amount']) for x in _ok_pays if str(x.get('verified_at') or '') >= _month0):,} ₺".replace(",", "."),
+                     expanded=False):
+        st.caption(("Canlı ödeme modu" if iyzico_is_live() else "Test modu (iyzico deneme ortamı; gerçek para çekilmez)")
+                   + " · İade ve fatura işlemleri iyzico Merchant Panel'den yapılır.")
+        if not _pays:
+            st.info("Henüz ödeme yok.")
+        else:
+            _durum = {"success": "✅ Alındı", "pending": "⏳ Bekliyor", "failed": "❌ Başarısız"}
+            st.dataframe([{"Tarih": str(x.get("verified_at") or x["created_at"])[:16].replace("T", " "),
+                           "Kişi": x.get("user_name") or "-", "E-posta": x.get("user_email") or "-",
+                           "Ürün": (x.get("plan") or {}).get("name", "-"), "Tutar (₺)": int(x["amount"]),
+                           "Durum": _durum.get(x["status"], x["status"]), "iyzico token": x["token"]} for x in _pays],
+                         hide_index=True, width="stretch")
     # ---- Arama talepleri (tanıtım sayfasındaki "Sizi Arayalım" formu) ----
     new_leads = db.list_leads("yeni")
     with st.expander(f"📞 Arama Talepleri · {len(new_leads)} yeni", expanded=bool(new_leads)):
