@@ -3334,7 +3334,7 @@ LANDING_TEAM: List[Dict[str, str]] = []
 # Üst şeritteki gerçek rakamlar (değiştirmek için yalnızca sayıyı yazın)
 TEACHER_COUNT = 50
 # Kurucu mesajı: boş bırakılırsa bölüm görünmez
-FOUNDER_NAME = "Kürşat Han Kurşun"
+FOUNDER_NAME = "Kurşun Kalem Dijital Ofis"
 FOUNDER_TITLE = "Kurucu · Kurşun Kalem Dijital Ofis"
 FOUNDER_MESSAGE = (
     "Kurşun Kalem'i, her öğrencinin nerede zorlandığını öğretmeni ve ailesi zamanında görsün diye kurduk. "
