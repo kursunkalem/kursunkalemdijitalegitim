@@ -2885,6 +2885,17 @@ def is_team_admin(user: Optional[Dict[str, Any]]) -> bool:
     return bool(user) and user["email"].lower() in _team_emails("yoneticiler")
 
 
+# Yönetici listesindeki hesapların rolünün önüne yazılan unvan (ör. "Kurucu / Öğretmen")
+ADMIN_TITLE = "Kurucu"
+
+
+def role_label(user: Optional[Dict[str, Any]]) -> str:
+    if not user:
+        return ""
+    base = ROLE_LABELS.get(user.get("role"), user.get("role") or "")
+    return f"{ADMIN_TITLE} / {base}" if is_team_admin(user) else base
+
+
 def is_coach(user: Optional[Dict[str, Any]]) -> bool:
     """Koç öğretmenler: yalnızca öğretmen hesapları. Secrets [ekip] 'koclar' listesi; liste yoksa çözüm ekibi ve yöneticiler."""
     if not user or user.get("role") != "ogretmen":
@@ -9058,7 +9069,7 @@ with st.sidebar:
             <div class="kp-avatar">{html.escape(USER["name"][:1].upper())}</div>
             <div style="min-width:0;flex:1;">
                 <div class="kp-user-name">{html.escape(USER["name"])}</div>
-                <div class="kp-user-role">{db.ROLE_LABELS.get(ROLE, ROLE)}{(" · " + html.escape(USER["grade"])) if USER.get("grade") else ""}</div>
+                <div class="kp-user-role">{role_label(USER)}{(" · " + html.escape(USER["grade"])) if USER.get("grade") else ""}</div>
                 {_streak_html}</div>
         </div>
         """,
@@ -12658,7 +12669,7 @@ elif current_page == "Profilim & Rozetler":
         with st.container(border=True, key="card_profile"):
             st.markdown(
                 f'<h2 class="kp-section-title" style="font-size:1.3rem;">{html.escape(USER["name"])}</h2>'
-                f'<p class="kp-section-sub">{html.escape(USER["email"])} · {db.ROLE_LABELS.get(ROLE, ROLE)}</p>',
+                f'<p class="kp-section-sub">{html.escape(USER["email"])} · {role_label(USER)}</p>',
                 unsafe_allow_html=True,
             )
             if ROLE == "ogrenci":
