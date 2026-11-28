@@ -1770,7 +1770,7 @@ except Exception:
     pass
 
 st.set_page_config(
-    page_title="KURŞUN KALEM DİJİTAL OFİS • 2027",
+    page_title="Kurşun Kalem Dijital Ofis · Yapay Zekâ Destekli Eğitim Platformu",
     page_icon="✏️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -1964,6 +1964,9 @@ YKS_TARGET = datetime(2027, 6, 19, 10, 15, 0)
 # Açılış sayfasındaki rakamlar: yalnızca gerçek ve doğrulanabilir değerler yaz.
 # Boş bırakılırsa rakam yerine özellik maddeleri gösterilir.
 LANDING_STATS: List[Tuple[str, str]] = []  # örn. [("1.250", "kayıtlı öğrenci")]
+# Tanıtım sayfasındaki "Ekibimiz" bölümü: doldurulunca görünür, boşken hiç gösterilmez.
+# örn. [{"ad": "Ayşe Yılmaz", "brans": "Matematik Öğretmeni", "deneyim": "12 yıl LGS hazırlık deneyimi"}]
+LANDING_TEAM: List[Dict[str, str]] = []
 
 PAGES = [
     "Ana Sayfa",
@@ -3864,7 +3867,7 @@ st.markdown(f"<style>{css_to_inject}</style>", unsafe_allow_html=True)
 # ==============================================================================
 # AÇILIŞ ANİMASYONU (oturum başına bir kez)
 # ==============================================================================
-SPLASH_ENABLED = True
+SPLASH_ENABLED = False  # Açılış animasyonu ilk görünümü ~3 sn geciktiriyordu
 SPLASH_TITLE = "Kurşun Kalem"
 SPLASH_SUBTITLE = "Dijital Ofis"
 
@@ -5667,6 +5670,17 @@ KVKK_BILGI: Dict[str, str] = {
 }
 KVKK_GUNCELLEME = "27.11.2026"
 
+
+def kvkk_doldurulmus(key: str) -> str:
+    """Alan doldurulmuşsa değerini, hâlâ köşeli parantezli taslaksa boş metni döndürür."""
+    val = str(KVKK_BILGI.get(key, "") or "").strip()
+    return "" if (not val or val.startswith("[")) else val
+
+
+def kvkk_bicim() -> Dict[str, str]:
+    """Metinlerde kullanılacak bilgiler: doldurulmamış alanlar ziyaretçiye köşeli parantezle görünmez."""
+    return {k: (kvkk_doldurulmus(k) or "(yakında eklenecek)") for k in KVKK_BILGI}
+
 KVKK_AYDINLATMA_MD = """
 Kurşun Kalem Dijital Ofis olarak, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") uyarınca, platformumuzu kullanan öğrenci, veli ve öğretmenlerin kişisel verilerini nasıl işlediğimizi aşağıda açıklıyoruz. Bu metin bilgilendirme amaçlıdır; sizden onay istenmez.
 
@@ -5791,7 +5805,7 @@ def show_kvkk_dialog() -> None:
 def render_kvkk_text() -> None:
     """Aydınlatma metnini (doldurulmuş haliyle) ekrana basar."""
     st.caption(f"Son güncelleme: {KVKK_GUNCELLEME}")
-    st.markdown(KVKK_AYDINLATMA_MD.format(**KVKK_BILGI))
+    st.markdown(KVKK_AYDINLATMA_MD.format(**kvkk_bicim()))
 
 # ==============================================================================
 # YASAL METİNLER (GEÇİCİ TASLAK — yayından önce bir avukata okutun)
@@ -6001,7 +6015,7 @@ def render_legal_doc(key: str, order: Optional[Dict[str, Any]] = None) -> None:
             f"**Sipariş özeti** — Hizmet: **{html.escape(order['name'])}** · Toplam: **{order['price']:,} ₺ (KDV dahil)** · "
             f"Ödeme: kredi/banka kartı (iyzico) · İfa: ödeme doğrulanınca hesaba anında tanımlanır".replace(",", ".")
         )
-    st.markdown(body.format(**KVKK_BILGI))
+    st.markdown(body.format(**kvkk_bicim()))
 
 
 @st.dialog("Sözleşmeler ve Politikalar", width="large")
@@ -6388,7 +6402,8 @@ LANDING_CSS = """
 .lp-q-actions span.p { background: #1D4ED8; border-color: #1D4ED8; color: #FFFFFF; }
 
 /* Kimler için */
-.lp-aud { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2rem; }
+.lp-aud { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.6rem; }
+.lp-aud a { color: #1D4ED8; }
 .lp-aud h3 { font-size: 1.05rem; font-weight: 700; margin: 0 0 0.35rem 0; }
 .lp-aud p { color: #64748B; font-size: 0.92rem; line-height: 1.55; margin: 0; }
 .lp-aud > div { border-left: 2px solid #DBEAFE; padding-left: 1rem; }
@@ -6403,6 +6418,27 @@ LANDING_CSS = """
     .lp-app { grid-template-columns: 1fr; } .lp-app-side { display: none; }
     .lp-aud { grid-template-columns: 1fr; }
 }
+@media (min-width: 901px) and (max-width: 1200px) { .lp-aud { grid-template-columns: repeat(2, 1fr); } }
+
+/* Veliler için */
+.lp-parent { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: 1.6rem; text-align: left; }
+.lp-parent > div { border: 1px solid #E2E8F0; border-radius: 14px; padding: 1.1rem 1.2rem; background: #FFFFFF; }
+.lp-parent h3 { font-size: 0.98rem; font-weight: 700; margin: 0 0 0.35rem 0; color: #0F172A; }
+.lp-parent p { color: #64748B; font-size: 0.88rem; line-height: 1.55; margin: 0; }
+.lp-parent-note { margin-top: 1rem; font-size: 0.86rem; color: #475569; background: #F8FAFC; border: 1px solid #EEF2F7; border-radius: 12px; padding: 0.8rem 1rem; text-align: left; }
+@media (max-width: 900px) { .lp-parent { grid-template-columns: 1fr; } }
+
+/* Bireysel paket tablosu ve ekip */
+.lp-tiers { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.lp-tiers th, .lp-tiers td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid #EEF2F7; vertical-align: top; }
+.lp-tiers th { color: #64748B; font-weight: 600; font-size: 0.78rem; }
+.lp-tiers td.p { white-space: nowrap; font-weight: 700; color: #0F172A; }
+.lp-tiers small { color: #64748B; }
+.lp-team { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: 1.4rem; text-align: left; }
+.lp-team > div { border: 1px solid #E2E8F0; border-radius: 14px; padding: 1rem 1.2rem; }
+.lp-team b { display: block; color: #0F172A; } .lp-team span { color: #1D4ED8; font-size: 0.85rem; font-weight: 600; }
+.lp-team p { color: #64748B; font-size: 0.86rem; margin: 0.35rem 0 0 0; line-height: 1.5; }
+@media (max-width: 900px) { .lp-team { grid-template-columns: 1fr; } }
 
 /* Logo yazısı: kalemle yazılır */
 .lp-brand-word { position: relative; display: inline-block; }
@@ -6506,6 +6542,20 @@ LANDING_FAQ: List[Tuple[str, str]] = [
     ("Veriler nerede saklanır?",
      "Bulut veritabanında, şifreli bağlantıyla saklanır; şifreler tek yönlü olarak şifrelenir. Hangi verinin "
      "neden işlendiği KVKK Aydınlatma Metni'nde yazar."),
+    ("Veli olarak ne görürüm?",
+     "Ücretsiz veli hesabı açıp çocuğunuzun Profil sayfasındaki 6 haneli bağlantı koduyla hesapları eşleştirirsiniz. "
+     "Veli Takip Paneli'nde çalışma günlerini, çözülen soru sayısını, doğru-yanlış dağılımını ve zorlandığı kazanımları görürsünüz. "
+     "Yalnızca kendi çocuğunuzun bilgilerini görebilirsiniz."),
+    ("Çocuğumun öğretmeni bu sistemi kullanmıyor; yine de kullanabilir miyiz?",
+     "Evet. Bireysel paketlerle çocuğunuz fotoğrafla soru çözümü, mini deneme, hata defteri ve haftalık çalışma planını kullanabilir. "
+     "Tüm paketlerin fiyatları Fiyatlar bölümündeki listede yazar. Bu paketlerde yapay zekâ soruları öğretmen onayından geçmeden üretir; "
+     "öğretmen onayı, öğretmenin verdiği ödevler için geçerlidir."),
+    ("Aboneliği iptal edip iade alabilir miyim?",
+     "Satın alma tarihinden itibaren 14 gün içinde cayma hakkınız vardır. Paketin kotası hiç kullanılmadıysa bedelin tamamı, "
+     "Öğretmene Sor kredilerinde ise kullanılmamış kredilerin bedeli iade edilir. Ayrıntılar sayfanın altındaki İptal ve İade Koşulları'nda."),
+    ("Çocuğumun verilerinin silinmesini isteyebilir miyim?",
+     "Evet. Veli olarak çocuğunuz adına verilere erişme, düzeltme ve silinmesini isteme haklarınızı KVKK Aydınlatma Metni'ndeki "
+     "başvuru yoluyla kullanabilirsiniz."),
     ("Kurum olarak nasıl kullanırız?",
      "Öğretmenleriniz tek tek ücretsiz başlayabilir. Kurum genelinde kullanım, ortak soru hakkı ve kurum logolu "
      "çıktılar için bize yazın; birlikte bir pilot planlayalım."),
@@ -6587,6 +6637,11 @@ def _lp_app_window() -> str:
     """
 
 
+def _tl_para(n: Any) -> str:
+    """1990 -> '1.990'"""
+    return f"{int(n):,}".replace(",", ".")
+
+
 def render_landing() -> None:
     st.markdown(
         '<style>[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"] {display:none;}'
@@ -6609,6 +6664,7 @@ def render_landing() -> None:
                         <span class="lp-brand-word"><span class="lp-brand-text">Kurşun Kalem Dijital Ofis</span>{LP_PENCIL_SVG}</span></div>
                     <div class="lp-nav-links">
                         <a href="#nasil-calisir">Nasıl Çalışır?</a>
+                        <a href="#veliler">Veliler İçin</a>
                         <a href="#ozellikler">Özellikler</a>
                         <a href="#fiyatlar">Fiyatlar</a>
                         <a href="#sss">Sık Sorulanlar</a>
@@ -6671,6 +6727,7 @@ def render_landing() -> None:
                 <div><h3>Öğretmenler</h3><p>Soru hazırlamaya harcadığınız saatleri azaltın; ödevi verin, sonucu kazanım bazında görün.</p></div>
                 <div><h3>Etüt Merkezleri ve Dershaneler</h3><p>Tüm şubelerde aynı ödev ve rapor düzeni; velilere kurumunuzun adıyla düzenli bilgi.</p></div>
                 <div><h3>Okullar</h3><p>Zümre öğretmenleri ortak soru bankası kurar; LGS ve YKS hazırlığı dönem boyunca izlenir.</p></div>
+                <div><h3>Veliler</h3><p>Çocuğunuzun hangi konuda zorlandığını haftalık özetle görün; <a href="#veliler">veliler için ayrıntılar</a>.</p></div>
             </div>
         </div>
         """,
@@ -6713,6 +6770,33 @@ def render_landing() -> None:
             """,
             unsafe_allow_html=True,
         )
+
+    # ---------- Veliler için ----------
+    st.markdown(
+        """
+        <div class="lp lp-section lp-center" id="veliler">
+            <div class="lp-kicker">Veliler İçin</div>
+            <h2 class="lp-h2">Çocuğunuzun Nerede Zorlandığını Haftalık Görün</h2>
+            <p class="lp-sub">Not ortalaması değil, kazanım kazanım tablo: hangi konuyu oturttu, hangisinde desteğe ihtiyacı var.</p>
+            <div class="lp-parent">
+                <div><h3>1 · Çocuğunuzu bağlayın</h3><p>Ücretsiz veli hesabı açın. Çocuğunuzun Profil sayfasındaki 6 haneli bağlantı kodunu girin; hesaplar eşleşir.</p></div>
+                <div><h3>2 · Haftalık özeti alın</h3><p>Çalışma günleri, çözülen soru, doğru-yanlış dağılımı ve zayıf kazanımlar. Öğretmen kullanıyorsa özet e-posta ya da WhatsApp ile de gelir.</p></div>
+                <div><h3>3 · Yalnızca kendi çocuğunuz</h3><p>Veli hesabı yalnızca bağlı olduğu öğrenciyi görür; sınıftaki diğer öğrencilerin bilgisi size, sizinki onlara görünmez.</p></div>
+            </div>
+            <div class="lp-parent-note">
+                <b>18 yaşından küçük öğrenciler</b> platformu velilerinin bilgisi ve izniyle kullanır; öğrenci kayıt olurken bunu ayrıca onaylar.
+                Çocuğunuz adına verilerine erişme, düzeltme ve silinmesini isteme haklarınızı KVKK Aydınlatma Metni'ndeki başvuru yoluyla kullanabilirsiniz.
+                Öğretmenin verdiği ödevlerde yapay zekânın hazırladığı her soru öğretmen onayından geçer.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    _pv_l, pv_mid, _pv_r = st.columns([1.3, 1, 1.3])
+    with pv_mid:
+        if st.button("Ücretsiz veli hesabı aç", key="lp_parent_register", width="stretch"):
+            st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli"]
+            st.session_state["lp_auth_mode"] = "register"
 
     # ---------- Nasıl çalışır ----------
     st.markdown(
@@ -6839,6 +6923,50 @@ def render_landing() -> None:
                 st.session_state["post_login_title"] = "Paketler"
                 st.session_state["lp_auth_mode"] = "register"
 
+    # Bireysel paketlerin tamamı: veli ödeme yapmadan önce tüm fiyatları görebilsin
+    _tl, tier_mid, _tr = st.columns([0.6, 4, 0.6])
+    with tier_mid:
+        with st.expander("Öğrenci ve veli paketlerinin tüm fiyatları", icon=":material/sell:"):
+            tier_rows = "".join(
+                f'<tr><td><b>{html.escape(t["name"])}</b><br><small>{html.escape(t.get("desc", ""))}</small></td>'
+                f'<td>{html.escape(t.get("segment", ""))}</td>'
+                f'<td class="p">{_tl_para(t["monthly_price"])} ₺ / ay</td></tr>'
+                for t in student_tiers
+            )
+            pack_rows = "".join(
+                f'<tr><td><b>Öğretmene Sor · {html.escape(pk["name"])}</b><br><small>{html.escape(pk.get("note", ""))}; '
+                f'bir kez alınır, abonelik değildir</small></td><td>Kredi</td>'
+                f'<td class="p">{_tl_para(pk["price"])} ₺</td></tr>'
+                for pk in HELP_PACKS
+            )
+            st.markdown(
+                f'<div class="lp"><table class="lp-tiers"><tr><th>Paket</th><th>Tür</th><th>Fiyat (KDV dahil)</th></tr>'
+                f"{tier_rows}{pack_rows}</table></div>",
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                f"Öğretmene Sor'da ilk {HELP_FREE_TRIAL} soru ücretsizdir. Satın alma tarihinden itibaren 14 gün içinde, "
+                "paketin kotası hiç kullanılmadıysa bedelin tamamı iade edilir; ayrıntılar İptal ve İade Koşulları'nda."
+            )
+
+    # ---------- Ekip (LANDING_TEAM doldurulunca görünür) ----------
+    if LANDING_TEAM:
+        team_cards = "".join(
+            f'<div><b>{html.escape(m.get("ad", ""))}</b><span>{html.escape(m.get("brans", ""))}</span>'
+            f'<p>{html.escape(m.get("deneyim", ""))}</p></div>'
+            for m in LANDING_TEAM
+        )
+        st.markdown(
+            f"""
+            <div class="lp lp-section lp-center" id="ekip">
+                <div class="lp-kicker">Ekibimiz</div>
+                <h2 class="lp-h2">Soruları ve Cevapları Kontrol Eden Öğretmenler</h2>
+                <div class="lp-team">{team_cards}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
     # ---------- Güven ----------
     st.markdown(
         """
@@ -6910,11 +7038,15 @@ def render_landing() -> None:
                     st.session_state["lp_legal_open"] = lk
         with f_cols[-1]:
             kvkk_clicked = st.button("KVKK Aydınlatma Metni", key="landing_kvkk", width="stretch")
-    st.markdown(
-        f'<div class="lp lp-legal-line">{html.escape(KVKK_BILGI["unvan"])} · {html.escape(KVKK_BILGI["adres"])} · '
-        f'MERSİS/Vergi no: {html.escape(KVKK_BILGI["vergi_no"])}</div>',
-        unsafe_allow_html=True,
-    )
+    legal_parts = [kvkk_doldurulmus("unvan"), kvkk_doldurulmus("adres")]
+    if kvkk_doldurulmus("vergi_no"):
+        legal_parts.append(f'MERSİS/Vergi no: {kvkk_doldurulmus("vergi_no")}')
+    legal_parts = [x for x in legal_parts if x]
+    if legal_parts:
+        st.markdown(
+            f'<div class="lp lp-legal-line">{" · ".join(html.escape(x) for x in legal_parts)}</div>',
+            unsafe_allow_html=True,
+        )
 
     # Pencereler sayfanın sonunda, hiçbir sütunun içinde olmadan açılır (aynı anda yalnızca biri)
     auth_mode = st.session_state.pop("lp_auth_mode", None)
