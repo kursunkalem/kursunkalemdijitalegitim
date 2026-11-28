@@ -688,10 +688,10 @@ def revoke_all_remember_tokens(user_id: int) -> None:
 
 
 def set_user_title(user_id: int, title: str) -> None:
-    """Hesapta rolün yerine gösterilecek unvan (ör. 'Kurucu - Kurum Avukatı'); boş metin unvanı kaldırır."""
+    """Hesapta rolün yerine gösterilecek ünvan (ör. 'Kurucu - Kurum Avukatı'); boş metin ünvanı kaldırır."""
     clean = re.sub(r"\s+", " ", str(title or "")).strip()
     if len(clean) > 60:
-        raise ValueError("Unvan en fazla 60 karakter olabilir.")
+        raise ValueError("Ünvan en fazla 60 karakter olabilir.")
     _x("UPDATE users SET title = ? WHERE id = ?", (clean or None, user_id))
 
 
@@ -3308,17 +3308,17 @@ def is_team_admin(user: Optional[Dict[str, Any]]) -> bool:
     return bool(user) and user["email"].lower() in _team_emails("yoneticiler")
 
 
-# Yönetici listesindeki hesapların rolünün önüne yazılan unvan (ör. "Kurucu / Öğretmen")
+# Yönetici listesindeki hesapların rolünün önüne yazılan ünvan (ör. "Kurucu / Öğretmen")
 ADMIN_TITLE = "Kurucu"
 # True iken yönetici (kurucu) hesaplarına tüm öğretmen rozetleri verilir
 FOUNDER_ALL_BADGES = True
 
 
 def role_label(user: Optional[Dict[str, Any]]) -> str:
-    """Hesapta görünen rol: yöneticinin verdiği unvan varsa o, yoksa kurucular için 'Kurucu / Öğretmen', diğerleri için rol."""
+    """Hesapta görünen rol: yöneticinin verdiği ünvan varsa o, yoksa kurucular için 'Kurucu / Öğretmen', diğerleri için rol."""
     if not user:
         return ""
-    title = (user.get("title") or "").strip()  # USER her çizimde veritabanından tazelendiği için yeni unvan hemen görünür
+    title = (user.get("title") or "").strip()  # USER her çizimde veritabanından tazelendiği için yeni ünvan hemen görünür
     if title:
         return title
     base = ROLE_LABELS.get(user.get("role"), user.get("role") or "")
@@ -5785,7 +5785,7 @@ def coach_of_week_html(w: Optional[Dict[str, Any]], public: bool = False, me: Op
     cup = gamify.badge_icon("t_haftanin_kocu", "#EA580C", 54)
     if not w:
         return (f'<div class="kp-cow empty">{cup}<div><small>HAFTANIN KOÇU</small><b>Her pazartesi açıklanır</b>'
-                f'<span>Geçen haftayı platformda zirvede bitiren koçluk öğrencisinin koçu, bir hafta boyunca bu unvanı taşır.</span></div></div>')
+                f'<span>Geçen haftayı platformda zirvede bitiren koçluk öğrencisinin koçu, bir hafta boyunca bu ünvanı taşır.</span></div></div>')
     coach = short_student_name(w["coach_name"]) if public else w["coach_name"]
     who = "Koçluk öğrencisi" if public else f'Öğrencisi {html.escape(short_student_name(w["student_name"]))}'
     mine = me is not None and int(w["coach_id"]) == int(me)
@@ -7078,7 +7078,7 @@ def render_parent_notification_center() -> None:
 # altında ve Profil sayfasında otomatik olarak bu bilgilerle gösterilir.
 # ==============================================================================
 KVKK_BILGI: Dict[str, str] = {
-    "unvan": "[ŞİRKET UNVANI ya da ŞAHIS İŞLETMESİ SAHİBİNİN ADI SOYADI]",
+    "unvan": "[ŞİRKET ÜNVANI ya da ŞAHIS İŞLETMESİ SAHİBİNİN ADI SOYADI]",
     "adres": "[AÇIK ADRES]",
     "vergi_no": "[MERSİS NO ya da VERGİ NO]",
     "kep": "[VARSA KEP ADRESİ]",
@@ -7111,7 +7111,7 @@ Kurşun Kalem Dijital Okul platformunun kurucusu ve işleteni Kurşun Kalem Diji
 
 | Bilgi | Değer |
 | --- | --- |
-| Unvan | {unvan} |
+| Ünvan | {unvan} |
 | Adres | {adres} |
 | MERSİS / Vergi no | {vergi_no} |
 | E-posta | {eposta} |
@@ -7246,7 +7246,7 @@ sözleşme kurulmadan önce sizi bilgilendirmek için hazırlanmıştır.
 #### 1. Hizmet sağlayıcı
 | | |
 | --- | --- |
-| Unvan | {unvan} |
+| Ünvan | {unvan} |
 | Adres | {adres} |
 | MERSİS / Vergi no | {vergi_no} |
 | E-posta | {eposta} |
@@ -13260,7 +13260,7 @@ elif current_page == "Kayıtlar":
         "Ad soyad": u["name"],
         "E-posta": "(öğretmenin açtığı hesap)" if str(u["email"]).endswith(gen_suffix) else u["email"],
         "Rol": db.ROLE_LABELS.get(u["role"], u["role"]),
-        "Unvan": u.get("title") or "",
+        "Ünvan": u.get("title") or "",
         "Sınıf": u.get("grade") or "",
         "Ayrıntı": _detail(u),
         "Kayıt": datetime.fromisoformat(u["created_at"]).strftime("%d.%m.%Y %H:%M"),
@@ -13276,20 +13276,20 @@ elif current_page == "Kayıtlar":
         st.caption("Bu liste kişisel veri içerir: yalnızca yöneticiler görür. İndirdiğiniz dosyayı KVKK'ya uygun saklayın, "
                    "paylaşmayın ve işiniz bitince silin.")
 
-    st.markdown("#### Unvan Ver")
+    st.markdown("#### Ünvan Ver")
     with st.container(border=True):
-        st.caption("Verdiğiniz unvan, kişinin hesabında rolünün yerine görünür (ör. Kurucu - Kurum Avukatı). "
-                   "Unvan yalnızca bir etikettir; yetki vermez. Kaldırmak için kutuyu boşaltıp kaydedin.")
+        st.caption("Verdiğiniz ünvan, kişinin hesabında rolünün yerine görünür (ör. Kurucu - Kurum Avukatı). "
+                   "Ünvan yalnızca bir etikettir; yetki vermez. Kaldırmak için kutuyu boşaltıp kaydedin.")
         tc1, tc2, tc3 = st.columns([2, 2, 1], vertical_alignment="bottom")
         t_email = tc1.text_input("E-posta", key="title_email").strip().lower()
         t_user = db.get_user_by_email(t_email) if t_email else None
-        t_value = tc2.text_input("Unvan", value=(t_user or {}).get("title") or "", key=f"title_val_{(t_user or {}).get('id', 0)}",
+        t_value = tc2.text_input("Ünvan", value=(t_user or {}).get("title") or "", key=f"title_val_{(t_user or {}).get('id', 0)}",
                                  placeholder="Örn: Kurucu - Kurum Avukatı", max_chars=60)
         if tc3.button("Kaydet", key="title_save", type="primary", width="stretch", disabled=not t_user):
             try:
                 db.set_user_title(int(t_user["id"]), t_value)
-                record_activity("Kayıtlar", f"Unvan güncellendi (id {t_user['id']})")
-                st.success(f"{t_user['name']}: " + (f"unvan “{t_value.strip()}” olarak kaydedildi." if t_value.strip() else "unvan kaldırıldı."))
+                record_activity("Kayıtlar", f"Ünvan güncellendi (id {t_user['id']})")
+                st.success(f"{t_user['name']}: " + (f"ünvan “{t_value.strip()}” olarak kaydedildi." if t_value.strip() else "ünvan kaldırıldı."))
             except ValueError as exc:
                 st.error(str(exc))
         if t_email and not t_user:
