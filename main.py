@@ -226,7 +226,8 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
                ("help_requests", "source", "TEXT"),
-               ("help_requests", "reject_reason", "TEXT")]
+               ("help_requests", "reject_reason", "TEXT"),
+               ("classes", "stars_public", "INTEGER")]
 
 # Şema her değiştiğinde bu değer değişir; uygulama bunu görünce tabloları yeniden kontrol eder
 SCHEMA_VERSION = hashlib.sha1((_SCHEMA_SQLITE + repr(_MIGRATIONS)).encode("utf-8")).hexdigest()[:12]
@@ -663,6 +664,59 @@ def student_classes(user_id: int) -> List[Dict[str, Any]]:
         "JOIN users u ON u.id = c.teacher_id WHERE m.user_id = ? ORDER BY c.name",
         (user_id,),
     )
+
+
+def short_name(full_name: str) -> str:
+    """'Ayşe Nur Kaya' -> 'Ayşe K.' (öğrencilere gösterilen sıralamada soyadı açık yazılmaz)."""
+    parts = [p for p in str(full_name or "").split() if p]
+    if not parts:
+        return "Öğrenci"
+    if len(parts) == 1:
+        return parts[0]
+    return f"{parts[0]} {parts[-1][0].upper()}."
+
+
+def class_stars(class_id: int, today: Optional[date] = None) -> List[Dict[str, Any]]:
+    """Haftanın Yıldızları: son 7 günde en düzenli çalışan öğrenciler.
+    Sıralama: çalışılan gün sayısı > çözülen soru > güncel seri."""
+    today = today or date.today()
+    members = _q(
+        "SELECT u.id, u.name FROM class_members m JOIN users u ON u.id = m.user_id "
+        "WHERE m.class_id = ? AND u.role = 'ogrenci'",
+        (class_id,),
+    )
+    if not members:
+        return []
+    ids = [m["id"] for m in members]
+    marks = ",".join("?" for _ in ids)
+    week_start = today - timedelta(days=6)
+    act = _q(
+        f"SELECT user_id, day, solved FROM activity_days WHERE user_id IN ({marks}) AND day >= ?",
+        tuple(ids) + ((today - timedelta(days=60)).isoformat(),),
+    )
+    bdg = _q(f"SELECT user_id, code FROM badges WHERE user_id IN ({marks})", tuple(ids))
+    rows = []
+    for m in members:
+        mine = [a for a in act if a["user_id"] == m["id"] and int(a["solved"] or 0) > 0]
+        week = [a for a in mine if a["day"] >= week_start.isoformat()]
+        rows.append({
+            "user_id": m["id"],
+            "name": m["name"],
+            "short": short_name(m["name"]),
+            "active_days": len({a["day"] for a in week}),
+            "weekly_solved": sum(int(a["solved"] or 0) for a in week),
+            "streak": streak([a["day"] for a in mine], today),
+            "badges": [b["code"] for b in bdg if b["user_id"] == m["id"]],
+        })
+    rows = [r for r in rows if r["weekly_solved"] > 0]
+    rows.sort(key=lambda r: (-r["active_days"], -r["weekly_solved"], -r["streak"], r["name"]))
+    for i, r in enumerate(rows):
+        r["rank"] = i + 1
+    return rows
+
+
+def set_class_stars_public(teacher_id: int, class_id: int, public: bool) -> None:
+    _x("UPDATE classes SET stars_public = ? WHERE id = ? AND teacher_id = ?", (1 if public else 0, class_id, teacher_id))
 
 
 def class_members(class_id: int) -> List[Dict[str, Any]]:
@@ -1348,6 +1402,9 @@ db = SimpleNamespace(
     class_assignments=class_assignments,
     class_members=class_members,
     class_overview=class_overview,
+    class_stars=class_stars,
+    set_class_stars_public=set_class_stars_public,
+    short_name=short_name,
     class_parents=class_parents,
     clean_video_url=clean_video_url,
     configure=configure,
@@ -6448,6 +6505,38 @@ LANDING_CSS = """
 .lp-parent-note { margin-top: 1rem; font-size: 0.86rem; color: #475569; background: #F8FAFC; border: 1px solid #EEF2F7; border-radius: 12px; padding: 0.8rem 1rem; text-align: left; }
 @media (max-width: 900px) { .lp-parent { grid-template-columns: 1fr; } }
 
+/* Rozet vitrini */
+.lp-badges { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.65rem; }
+.lp-badge { display: flex; align-items: center; gap: 0.7rem; border: 1px solid #E2E8F0; border-radius: 12px; padding: 0.6rem 0.75rem; background: #FFFFFF; }
+.lp-badge b { display: block; font-size: 0.9rem; color: #0F172A; }
+.lp-badge span { display: block; font-size: 0.78rem; color: #64748B; line-height: 1.35; }
+.lp-badge-ico { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.18); }
+.lp-badge-ico svg { width: 20px; height: 20px; }
+.lp-badge.star { border-color: #FCA5A5; background: #FEF2F2; box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.08); }
+.lp-star-body { padding: 1rem 1.1rem 0.9rem 1.1rem; }
+.lp-star .kp-stars { border: 0; padding: 0; }
+.lp-star .kp-stars-meta { font-size: 0.78rem; }
+.lp-star-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 0.6rem; }
+.lp-star-head b { font-size: 0.98rem; color: #0F172A; } .lp-star-head small { color: #94A3B8; font-size: 0.75rem; }
+.lp-me-top { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.lp-me-streak { flex: 0 0 74px; height: 74px; border-radius: 16px; background: linear-gradient(135deg, #F97316, #DC2626);
+    color: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.lp-me-streak b { font-size: 1.7rem; line-height: 1; } .lp-me-streak span { font-size: 0.7rem; opacity: 0.9; }
+.lp-me-new { font-size: 0.86rem; font-weight: 700; color: #B91C1C; background: #FEF2F2; border: 1px solid #FECACA;
+    border-radius: 999px; padding: 0.25rem 0.7rem; display: inline-block; margin-bottom: 0.5rem; }
+.lp-me-days { display: flex; gap: 4px; }
+.lp-me-days i { font-style: normal; font-size: 0.66rem; font-weight: 700; width: 26px; height: 26px; border-radius: 7px;
+    display: flex; align-items: center; justify-content: center; background: #F1F5F9; color: #94A3B8; }
+.lp-me-days i.on { background: #FFEDD5; color: #C2410C; }
+.lp-me-chips { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin-bottom: 1rem; }
+.lp-me-chip span { width: 100%; aspect-ratio: 1; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+.lp-me-chip svg { width: 58%; height: 58%; } .lp-me-chip.off { opacity: 0.55; }
+.lp-me-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; border-top: 1px solid #F1F5F9; padding-top: 0.8rem; }
+.lp-me-stats b { display: block; font-size: 1.15rem; color: #0F172A; } .lp-me-stats small { color: #64748B; font-size: 0.72rem; }
+.lp-badge-foot { text-align: center; color: #64748B; font-size: 0.86rem; margin-top: 1.1rem; }
+@media (max-width: 900px) { .lp-badges { grid-template-columns: 1fr; } }
+
 /* Bireysel paket tablosu ve ekip */
 .lp-tiers { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 .lp-tiers th, .lp-tiers td { text-align: left; padding: 0.55rem 0.6rem; border-bottom: 1px solid #EEF2F7; vertical-align: top; }
@@ -6650,9 +6739,82 @@ def _lp_app_window() -> str:
     """
 
 
+STARS_CSS = """
+<style>
+.kp-stars { border: 1px solid #E2E8F0; border-radius: 14px; background: #FFFFFF; padding: 0.4rem 1rem 0.6rem 1rem; }
+.kp-stars-row { display: flex; align-items: center; gap: 0.65rem; padding: 0.55rem 0; border-bottom: 1px solid #F1F5F9; font-size: 0.92rem; }
+.kp-stars-row:last-child { border-bottom: 0; }
+.kp-stars-row.me { background: #EFF6FF; border-radius: 10px; padding-left: 0.5rem; padding-right: 0.5rem; }
+.kp-stars-rank { width: 24px; height: 24px; border-radius: 50%; background: #F1F5F9; color: #475569; font-size: 0.75rem; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; flex: 0 0 24px; }
+.kp-stars-name { font-weight: 600; color: #0F172A; flex: 1; }
+.kp-stars-dots { display: flex; gap: 3px; } .kp-stars-dots i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.kp-stars-meta { color: #64748B; font-size: 0.84rem; white-space: nowrap; } .kp-stars-meta b { color: #C2410C; }
+</style>
+"""
+
+
+def stars_board_html(rows: List[Dict[str, Any]], use_short: bool, me_id: Optional[int] = None, limit: int = 10) -> str:
+    """Haftanın Yıldızları tablosu. use_short=True iken soyad yalnızca baş harfle yazılır."""
+    medals = {1: "#F59E0B", 2: "#94A3B8", 3: "#B45309"}
+    out = []
+    shown = rows[:limit]
+    if me_id is not None and not any(r["user_id"] == me_id for r in shown):
+        shown += [r for r in rows if r["user_id"] == me_id]
+    for r in shown:
+        color = medals.get(r["rank"])
+        rank_style = f' style="background:{color};color:#FFFFFF"' if color else ""
+        dots = "".join(
+            f'<i title="{html.escape(gamify.BADGES[c][0])}" style="background:{gamify.BADGES[c][2]}"></i>'
+            for c in r["badges"] if c in gamify.BADGES
+        )
+        name = r["short"] if use_short else r["name"]
+        star = " ⭐" if "seri_7" in r["badges"] and r["streak"] >= 7 else ""
+        out.append(
+            f'<div class="kp-stars-row{" me" if r["user_id"] == me_id else ""}"><span class="kp-stars-rank"{rank_style}>{r["rank"]}</span>'
+            f'<span class="kp-stars-name">{html.escape(name)}{star}</span><span class="kp-stars-dots">{dots}</span>'
+            f'<span class="kp-stars-meta"><b>{r["active_days"]}/7 gün</b> · {r["weekly_solved"]} soru · {r["streak"]} gün seri</span></div>'
+        )
+    return STARS_CSS + f'<div class="kp-stars">{"".join(out)}</div>'
+
+
 def _tl_para(n: Any) -> str:
     """1990 -> '1.990'"""
     return f"{int(n):,}".replace(",", ".")
+
+
+def _lp_badge_grid() -> str:
+    """Uygulamadaki gerçek rozetler (gamify.BADGES) vitrin kartları olarak."""
+    medal = (
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#FFFFFF" d="M12 2.8l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.1'
+        'l-5.2 2.7 1-5.8L3.6 8.9l5.8-.8z"/></svg>'
+    )
+    cards = []
+    for code, (name, how, color) in gamify.BADGES.items():
+        star = " star" if code == "seri_7" else ""
+        cards.append(
+            f'<div class="lp-badge{star}"><div class="lp-badge-ico" style="background:{color}">{medal}</div>'
+            f"<div><b>{html.escape(name)}</b><span>{html.escape(how)}</span></div></div>"
+        )
+    return f'<div class="lp lp-badges">{"".join(cards)}</div>'
+
+
+def _lp_star_board() -> str:
+    """Örnek 'Haftanın Yıldızları' panosu; uygulamadaki gerçek panoyla aynı çizimi kullanır, gerçek öğrenci içermez."""
+    sample = [("Ayşe K.", 7, 84, 9, ["seri_3", "seri_7", "ilk_deneme"]), ("Mert T.", 7, 61, 7, ["seri_3", "seri_7"]),
+              ("Elif Y.", 6, 112, 6, ["seri_3", "soru_100"]), ("Can D.", 5, 47, 5, ["seri_3"]), ("Zeynep A.", 4, 58, 2, ["foto_cozum"])]
+    rows = [{"user_id": -(k + 1), "name": n, "short": n, "rank": k + 1, "active_days": a, "weekly_solved": q, "streak": sk, "badges": b}
+            for k, (n, a, q, sk, b) in enumerate(sample)]
+    return f"""
+    <div class="lp lp-shot lp-star">
+        <div class="lp-shot-bar"><i></i><i></i><i></i><span>kursunkalem · 8-A Sınıfı</span></div>
+        <div class="lp-star-body">
+            <div class="lp-star-head"><b>Haftanın Yıldızları</b><small>Son 7 gün</small></div>
+            {stars_board_html(rows, use_short=True)}
+            <div class="lp-note">Örnek ekran; isimler ve rakamlar temsilidir.</div>
+        </div>
+    </div>
+    """
 
 
 def render_landing() -> None:
@@ -6788,6 +6950,29 @@ def render_landing() -> None:
         if st.button("Ücretsiz veli hesabı aç", key="lp_parent_register", width="stretch"):
             st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli"]
             st.session_state["lp_auth_mode"] = "register"
+
+    # ---------- Motivasyon: rozetler ve haftanın yıldızları ----------
+    st.markdown(
+        """
+        <div class="lp lp-section lp-center" id="rozetler">
+            <div class="lp-kicker">Motivasyon</div>
+            <h2 class="lp-h2">Çalışmak Oyuna Dönüşsün</h2>
+            <p class="lp-sub">Her gün çalışan öğrenci seri yapar, hedeflerine ulaştıkça rozet kazanır.
+            7 gün üst üste çalışan "Haftanın Yıldızı" olur.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    bd_l, bd_r = st.columns([1.2, 1], gap="large", vertical_alignment="center")
+    with bd_l:
+        st.markdown(_lp_badge_grid(), unsafe_allow_html=True)
+    with bd_r:
+        st.markdown(_lp_star_board(), unsafe_allow_html=True)
+    st.markdown(
+        '<div class="lp lp-badge-foot">Öğretmen isterse panoyu sınıfıyla paylaşır; öğrenciler yalnızca kendi sınıflarını, ad ve soyadın baş harfiyle görür. '
+        "Veliler, çocuklarının serisini ve rozetlerini haftalık özette takip eder.</div>",
+        unsafe_allow_html=True,
+    )
 
     # ---------- Özellikler (gri bant) ----------
     with st.container(key="lp_band_feat"):
@@ -8540,6 +8725,13 @@ elif current_page == "Öğrenci Portalı & Çözüm":
                     st.error(str(exc))
         if my_classes:
             st.caption("Sınıfların: " + " · ".join(f"{c['name']} ({c['teacher_name']})" for c in my_classes))
+            for pc in [c for c in my_classes if c.get("stars_public")]:
+                pc_rows = db.class_stars(pc["id"])
+                if pc_rows:
+                    with st.expander(f"Haftanın Yıldızları · {pc['name']}", icon=":material/military_tech:"):
+                        st.markdown(stars_board_html(pc_rows, use_short=True, me_id=USER["id"], limit=5),
+                                    unsafe_allow_html=True)
+                        st.caption("Son 7 günde çalışılan gün sayısına göre sıralanır. Her gün biraz çalışmak, bir gün çok çalışmaktan değerli!")
         hw_all = db.student_assignments(USER["id"])
         if not hw_all:
             st.info("Henüz ödevin yok. Bir sınıfa katıldığında öğretmeninin atadığı testler burada görünür.")
@@ -9348,7 +9540,34 @@ elif current_page == "Sınıflarım":
         unsafe_allow_html=True,
     )
 
-    t_over, t_assign, t_members, t_parents = st.tabs(["Sınıf analizi", "Ödevler", "Öğrenciler", "Veli raporları"])
+    t_over, t_stars, t_assign, t_members, t_parents = st.tabs(
+        ["Sınıf analizi", "Haftanın Yıldızları", "Ödevler", "Öğrenciler", "Veli raporları"]
+    )
+
+    with t_stars:
+        st.caption(
+            "Son 7 günde en düzenli çalışan öğrenciler. Sıralama önce çalışılan gün sayısına, sonra çözülen soruya göre yapılır; "
+            "böylece az ama her gün çalışan öğrenci de öne çıkabilir."
+        )
+        star_rows = db.class_stars(sel_id)
+        if not star_rows:
+            st.info("Son 7 günde bu sınıfta çalışma kaydı yok. Öğrenciler soru çözdükçe pano kendiliğinden dolar.")
+        else:
+            st.markdown(stars_board_html(star_rows, use_short=False), unsafe_allow_html=True)
+        is_public = bool(cls.get("stars_public"))
+        new_public = st.toggle(
+            "Öğrencilerim de görsün",
+            value=is_public,
+            key=f"stars_public_{sel_id}",
+            help="Açıkken bu sınıftaki öğrenciler panoyu Ödevlerim sekmesinde görür. Öğrencilere ad ve soyadın yalnızca "
+                 "baş harfi gösterilir (Ayşe K.). Sınıf dışından kimse göremez.",
+        )
+        if new_public != is_public:
+            db.set_class_stars_public(USER["id"], sel_id, new_public)
+            record_activity("Sınıflarım", f"{cls['name']} yıldız panosu {'öğrencilere açıldı' if new_public else 'kapatıldı'}")
+            st.rerun()
+        if new_public:
+            st.caption("Öğrencileriniz panoyu görüyor; adlar kısaltılmış olarak gösteriliyor.")
 
     with t_over:
         ov = db.class_overview(sel_id)
