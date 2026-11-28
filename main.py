@@ -160,6 +160,30 @@ CREATE TABLE IF NOT EXISTS password_resets (
     attempts INTEGER NOT NULL DEFAULT 0,
     used_at TEXT
 );
+CREATE TABLE IF NOT EXISTS help_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    grade TEXT,
+    branch TEXT,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'bekliyor',
+    created_at TEXT NOT NULL,
+    claimed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    claimed_at TEXT,
+    answered_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    answered_at TEXT,
+    answer_text TEXT,
+    rating INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_help_status ON help_requests (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_help_student ON help_requests (student_id, created_at);
+CREATE TABLE IF NOT EXISTS help_images (
+    request_id INTEGER NOT NULL REFERENCES help_requests(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    data_b64 TEXT NOT NULL,
+    PRIMARY KEY (request_id, kind)
+);
 CREATE TABLE IF NOT EXISTS teacher_profiles (
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     org_name TEXT,
@@ -181,7 +205,7 @@ def _now() -> str:
 
 _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "classes",
            "class_members", "assignments", "submissions", "payments", "report_log",
-           "bank_questions", "teacher_profiles", "password_resets"]
+           "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT")]
@@ -980,6 +1004,144 @@ def student_xray(student_id: int, teacher_id: Optional[int] = None) -> Dict[str,
             "overdue": overdue, "exams": exams, "avg_acc": avg_acc, "avg_class": avg_class}
 
 
+# ------------------------------------------------------------------------------
+# Öğretmene Sor: öğrenci soru fotoğrafı gönderir, çözüm ekibi cevaplar
+# ------------------------------------------------------------------------------
+HELP_CLAIM_MINUTES = 30  # Üstlenilen soru bu süre içinde cevaplanmazsa havuza geri döner
+HELP_COLS = ("id, student_id, grade, branch, note, status, created_at, claimed_by, claimed_at, "
+             "answered_by, answered_at, answer_text, rating")
+
+
+def _claim_cutoff() -> str:
+    return (datetime.now() - timedelta(minutes=HELP_CLAIM_MINUTES)).isoformat(timespec="seconds")
+
+
+def help_count_today(student_id: int) -> int:
+    row = _q("SELECT COUNT(*) AS n FROM help_requests WHERE student_id = ? AND created_at >= ?",
+             (student_id, datetime.now().date().isoformat()), one=True)
+    return int(row["n"]) if row else 0
+
+
+def create_help_request(student_id: int, grade: str, branch: str, note: str, image_b64: str, mime: str,
+                        daily_limit: int) -> int:
+    if not image_b64:
+        raise ValueError("Sorunun fotoğrafını ekleyin.")
+    if help_count_today(student_id) >= daily_limit:
+        raise ValueError(f"Bugünkü soru hakkın doldu ({daily_limit}). Yarın yeniden sorabilirsin.")
+    rid = _insert_id(
+        "INSERT INTO help_requests (student_id, grade, branch, note, status, created_at) VALUES (?,?,?,?,?,?)",
+        (student_id, grade or "", branch or "", (note or "").strip()[:500], "bekliyor", _now()),
+    )
+    _x("INSERT INTO help_images (request_id, kind, mime, data_b64) VALUES (?,?,?,?)", (rid, "soru", mime, image_b64))
+    return rid
+
+
+def help_requests_for_student(student_id: int, limit: int = 30) -> List[Dict[str, Any]]:
+    return _q(f"SELECT {HELP_COLS} FROM help_requests WHERE student_id = ? ORDER BY id DESC LIMIT ?",
+              (student_id, limit))
+
+
+def help_unseen_answers(student_id: int) -> int:
+    row = _q("SELECT COUNT(*) AS n FROM help_requests WHERE student_id = ? AND status = 'cevaplandi' "
+             "AND rating IS NULL", (student_id,), one=True)
+    return int(row["n"]) if row else 0
+
+
+def help_pool(branch: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+    """Bekleyen ya da üstlenme süresi dolmuş sorular, en eskisi önce."""
+    sql = (f"SELECT {HELP_COLS} FROM help_requests WHERE (status = 'bekliyor' "
+           "OR (status = 'alindi' AND claimed_at < ?))")
+    params: List[Any] = [_claim_cutoff()]
+    if branch:
+        sql += " AND branch = ?"
+        params.append(branch)
+    sql += " ORDER BY id ASC LIMIT ?"
+    params.append(limit)
+    return _q(sql, tuple(params))
+
+
+def help_pool_count() -> int:
+    row = _q("SELECT COUNT(*) AS n FROM help_requests WHERE status = 'bekliyor' "
+             "OR (status = 'alindi' AND claimed_at < ?)", (_claim_cutoff(),), one=True)
+    return int(row["n"]) if row else 0
+
+
+def claim_help(request_id: int, solver_id: int) -> bool:
+    """Soruyu üstlenir; başka biri aynı anda aldıysa False döner."""
+    n = _x(
+        "UPDATE help_requests SET status = 'alindi', claimed_by = ?, claimed_at = ? WHERE id = ? AND "
+        "(status = 'bekliyor' OR (status = 'alindi' AND claimed_at < ?))",
+        (solver_id, _now(), request_id, _claim_cutoff()),
+    )
+    return n == 1
+
+
+def release_help(request_id: int, solver_id: int) -> int:
+    return _x("UPDATE help_requests SET status = 'bekliyor', claimed_by = NULL, claimed_at = NULL "
+              "WHERE id = ? AND claimed_by = ? AND status = 'alindi'", (request_id, solver_id))
+
+
+def help_claimed_by(solver_id: int) -> List[Dict[str, Any]]:
+    return _q(f"SELECT {HELP_COLS} FROM help_requests WHERE status = 'alindi' AND claimed_by = ? "
+              "AND claimed_at >= ? ORDER BY claimed_at", (solver_id, _claim_cutoff()))
+
+
+def answer_help(request_id: int, solver_id: int, text: str, image_b64: str = "", mime: str = "") -> None:
+    if not (text or "").strip() and not image_b64:
+        raise ValueError("Cevap için açıklama yazın ya da çözüm fotoğrafı ekleyin.")
+    n = _x(
+        "UPDATE help_requests SET status = 'cevaplandi', answered_by = ?, answered_at = ?, answer_text = ? "
+        "WHERE id = ? AND claimed_by = ? AND status = 'alindi'",
+        (solver_id, _now(), (text or "").strip(), request_id, solver_id),
+    )
+    if n != 1:
+        raise ValueError("Bu soru artık sizde değil (süre dolmuş ya da başkası cevaplamış olabilir).")
+    if image_b64:
+        _x("INSERT INTO help_images (request_id, kind, mime, data_b64) VALUES (?,?,?,?) "
+           "ON CONFLICT(request_id, kind) DO UPDATE SET mime = excluded.mime, data_b64 = excluded.data_b64",
+           (request_id, "cevap", mime, image_b64))
+
+
+def get_help_request(request_id: int) -> Optional[Dict[str, Any]]:
+    return _q(f"SELECT {HELP_COLS} FROM help_requests WHERE id = ?", (request_id,), one=True)
+
+
+def get_help_image(request_id: int, kind: str) -> Optional[Dict[str, Any]]:
+    return _q("SELECT mime, data_b64 FROM help_images WHERE request_id = ? AND kind = ?", (request_id, kind), one=True)
+
+
+def rate_help(request_id: int, student_id: int, rating: int) -> int:
+    return _x("UPDATE help_requests SET rating = ? WHERE id = ? AND student_id = ? AND status = 'cevaplandi'",
+              (1 if rating > 0 else -1, request_id, student_id))
+
+
+def help_team_stats(since: str, until: str) -> List[Dict[str, Any]]:
+    """Ödeme ve kalite takibi: dönem içinde her çözümcünün cevap sayısı, süresi ve puanı."""
+    rows = _q(
+        "SELECT h.answered_by AS uid, u.name, u.email, h.created_at, h.answered_at, h.rating "
+        "FROM help_requests h JOIN users u ON u.id = h.answered_by "
+        "WHERE h.status = 'cevaplandi' AND h.answered_at >= ? AND h.answered_at < ?",
+        (since, until),
+    )
+    out: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        g = out.setdefault(r["uid"], {"name": r["name"], "email": r["email"], "answered": 0,
+                                      "minutes": [], "up": 0, "down": 0})
+        g["answered"] += 1
+        try:
+            g["minutes"].append((datetime.fromisoformat(r["answered_at"]) - datetime.fromisoformat(r["created_at"])).total_seconds() / 60)
+        except (TypeError, ValueError):
+            pass
+        if r["rating"] is not None:
+            g["up" if int(r["rating"]) > 0 else "down"] += 1
+    result = []
+    for g in out.values():
+        mins = sorted(g.pop("minutes"))
+        g["median_minutes"] = round(mins[len(mins) // 2]) if mins else None
+        result.append(g)
+    return sorted(result, key=lambda x: -x["answered"])
+
+
 def class_overview(class_id: int) -> Dict[str, Any]:
     """Sınıf karşılaştırma paneli için kazanım ve öğrenci bazlı özet."""
     by_outcome = _q(
@@ -1056,6 +1218,8 @@ db = SimpleNamespace(
     BANK_STATUSES=BANK_STATUSES,
     DB_PATH=DB_PATH,
     GENERATED_EMAIL_DOMAIN=GENERATED_EMAIL_DOMAIN,
+    HELP_CLAIM_MINUTES=HELP_CLAIM_MINUTES,
+    HELP_COLS=HELP_COLS,
     PG_URL=PG_URL,
     RESET_MAX_ATTEMPTS=RESET_MAX_ATTEMPTS,
     RESET_TTL_MIN=RESET_TTL_MIN,
@@ -1064,6 +1228,7 @@ db = SimpleNamespace(
     activity_days=activity_days,
     add_bank_questions=add_bank_questions,
     add_exam_result=add_exam_result,
+    answer_help=answer_help,
     assignment_results=assignment_results,
     authenticate=authenticate,
     award_badge=award_badge,
@@ -1072,6 +1237,7 @@ db = SimpleNamespace(
     bank_filters=bank_filters,
     bulk_create_students=bulk_create_students,
     change_password=change_password,
+    claim_help=claim_help,
     class_assignments=class_assignments,
     class_members=class_members,
     class_overview=class_overview,
@@ -1080,6 +1246,7 @@ db = SimpleNamespace(
     configure=configure,
     create_assignment=create_assignment,
     create_class=create_class,
+    create_help_request=create_help_request,
     create_payment=create_payment,
     create_reset_code=create_reset_code,
     create_user=create_user,
@@ -1088,11 +1255,20 @@ db = SimpleNamespace(
     exam_count=exam_count,
     get_assignment=get_assignment,
     get_bank_questions=get_bank_questions,
+    get_help_image=get_help_image,
+    get_help_request=get_help_request,
     get_payment=get_payment,
     get_teacher_profile=get_teacher_profile,
     get_user=get_user,
     get_user_by_email=get_user_by_email,
     hash_password=hash_password,
+    help_claimed_by=help_claimed_by,
+    help_count_today=help_count_today,
+    help_pool=help_pool,
+    help_pool_count=help_pool_count,
+    help_requests_for_student=help_requests_for_student,
+    help_team_stats=help_team_stats,
+    help_unseen_answers=help_unseen_answers,
     init_db=init_db,
     join_class=join_class,
     latest_pending_payment=latest_pending_payment,
@@ -1103,8 +1279,10 @@ db = SimpleNamespace(
     log_report_sent=log_report_sent,
     mark_payment=mark_payment,
     questions_to_text=questions_to_text,
+    rate_help=rate_help,
     recent_exam_results=recent_exam_results,
     record_practice=record_practice,
+    release_help=release_help,
     remove_member=remove_member,
     report_already_sent=report_already_sent,
     reset_password_with_code=reset_password_with_code,
@@ -1682,12 +1860,15 @@ PAGES = [
     "Profilim & Rozetler",
     "Fotoğrafla Çöz",
     "Soru Bankam",
+    "Öğretmene Sor",
+    "Soru Havuzu",
+    "Ekip Raporu",
 ]
 
 # Hangi rol hangi sayfaları görür
 ROLE_PAGES: Dict[str, List[str]] = {
     "ogrenci": [
-        "Ana Sayfa", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Dijimentor",
+        "Ana Sayfa", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
         "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
     "veli": ["Ana Sayfa", "Veli Takip Paneli", "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler"],
@@ -1696,6 +1877,30 @@ ROLE_PAGES: Dict[str, List[str]] = {
         "B2B Lisans & Kurum", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
 }
+
+# Öğretmene Sor: öğrenci başına günlük soru hakkı ve bir öğretmenin aynı anda üstlenebileceği soru sayısı
+HELP_DAILY_LIMIT = 3
+HELP_MAX_CLAIMS = 3
+
+
+def _team_emails(key: str) -> set:
+    """Secrets'taki [ekip] bölümünden e-posta listesi (küçük harfli)."""
+    try:
+        raw = st.secrets.get("ekip", {}).get(key, [])
+    except Exception:
+        raw = []
+    if isinstance(raw, str):
+        raw = [x for x in re.split(r"[,\s]+", raw) if x]
+    return {str(x).strip().lower() for x in raw if str(x).strip()}
+
+
+def is_team_admin(user: Optional[Dict[str, Any]]) -> bool:
+    return bool(user) and user["email"].lower() in _team_emails("yoneticiler")
+
+
+def is_solver(user: Optional[Dict[str, Any]]) -> bool:
+    return bool(user) and (user["email"].lower() in _team_emails("cozumculer") or is_team_admin(user))
+
 
 # Kayıt olmadan denemek isteyenler için ücretsiz başlangıç kotası (iş kararı: değiştirebilirsin)
 FREE_PLAN: Dict[str, Any] = {
@@ -1740,6 +1945,18 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
     "Fotoğrafla Çöz": (
         "Fotoğrafla Çöz",
         "Kitaptaki ya da defterdeki sorunun fotoğrafını yükle; Dijimentor önce ipucu versin ya da adım adım çözsün.",
+    ),
+    "Öğretmene Sor": (
+        "Öğretmene Sor",
+        "Takıldığın sorunun fotoğrafını gönder; öğretmen ekibimiz adım adım çözümüyle cevaplasın.",
+    ),
+    "Soru Havuzu": (
+        "Soru Havuzu",
+        "Öğrencilerin gönderdiği sorular. Bir soruyu üstlenin, çözümünü yazın ya da fotoğrafını yükleyin.",
+    ),
+    "Ekip Raporu": (
+        "Çözüm Ekibi Raporu",
+        "Dönem bazında her öğretmenin cevapladığı soru sayısı, cevap süresi ve öğrenci memnuniyeti.",
     ),
     "Soru Bankam": (
         "Soru Bankam: Taslak → Onay → Ödev",
@@ -1831,6 +2048,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
         ("Soru Bankam", "Soru Bankam", ":material/inventory_2:"),
         ("Öğrenci Portalı & Çözüm", "Öğrenci Portalı", ":material/quiz:"),
         ("Fotoğrafla Çöz", "Fotoğrafla Çöz", ":material/photo_camera:"),
+        ("Öğretmene Sor", "Öğretmene Sor", ":material/contact_support:"),
         ("Dijimentor", "Dijimentor", ":material/event_note:"),
         ("Öğrenci Röntgeni", "Öğrenci Röntgeni", ":material/monitor_heart:"),
     ]),
@@ -1838,6 +2056,10 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
         ("Sınıflarım", "Sınıflarım", ":material/groups:"),
         ("Veli Takip Paneli", "Veli Takip Paneli", ":material/family_restroom:"),
         ("B2B Lisans & Kurum", "B2B Lisans & Kurum", ":material/apartment:"),
+    ]),
+    ("Çözüm Ekibi", [
+        ("Soru Havuzu", "Soru Havuzu", ":material/inbox:"),
+        ("Ekip Raporu", "Ekip Raporu", ":material/payments:"),
     ]),
     ("Hesap", [
         ("Profilim & Rozetler", "Profilim & Rozetler", ":material/military_tech:"),
@@ -5292,7 +5514,7 @@ Yalnızca hizmeti sunmak için gereken verileri işleriz. Kart bilgileriniz bize
 | Eğitim ve performans | Sınıf düzeyi, çözülen sorular, deneme sonuçları, hata defteri, çalışma serisi, rozetler, ödev teslimleri | Öğrenci |
 | Sınıf bilgileri | Sınıf adı, sınıf kodu, atanan ödevler | Öğretmen |
 | Veli bağlantısı | Velinin hangi öğrenciye bağlı olduğu | Veli |
-| Yüklediğiniz içerik | "Fotoğrafla Çöz" ile gönderilen soru fotoğrafları, yazılan sorular ve notlar | Öğrenci |
+| Yüklediğiniz içerik | "Fotoğrafla Çöz" ve "Öğretmene Sor" ile gönderilen soru fotoğrafları, yazılan sorular ve notlar; çözüm ekibinin cevapları | Öğrenci, çözüm ekibi öğretmenleri |
 | Müşteri işlem | Seçilen paket, ödeme tutarı, ödeme durumu, fatura için iyzico'ya iletilen ad soyad, e-posta ve T.C. kimlik no | Paket satın alan kullanıcı |
 
 Fotoğraflar sunucularımızda saklanmaz; yalnızca çözüm üretmek için yapay zekâ hizmetine gönderilir. Özel nitelikli kişisel veri (sağlık, din vb.) toplamayız; lütfen fotoğraf ve notlarda bu tür bilgilere yer vermeyin.
@@ -5307,6 +5529,7 @@ Verilerinizi aşağıdaki amaçlarla ve KVKK'nın 5. maddesinin 2. fıkrasındak
 | Soru üretimi, mini deneme, hata defteri, tekrar testleri, Dijimentor planı ve fotoğrafla çözüm hizmetinin sunulması | (c) Sözleşmenin ifası |
 | Seri, günlük hedef ve rozetlerin hesaplanması | (c) Sözleşmenin ifası |
 | Öğretmenin sınıfa ödev ataması ve sonuçları görmesi | (c) Sözleşmenin ifası |
+| "Öğretmene Sor" ile gönderilen soruların çözüm ekibi öğretmenlerince cevaplanması, cevap kalitesinin ve ekip ödemelerinin takibi | (c) Sözleşmenin ifası; (f) meşru menfaat |
 | Bağlı veliye öğrencinin çalışma özetinin gösterilmesi ve haftalık rapor gönderilmesi | (c) Sözleşmenin ifası |
 | Paket satışı, ödeme doğrulama, kota yönetimi, faturalandırma | (c) Sözleşmenin ifası; (ç) hukuki yükümlülük (vergi mevzuatı) |
 | Destek taleplerinin yanıtlanması | (c) Sözleşmenin ifası |
@@ -5330,6 +5553,7 @@ Verilerinizi yalnızca hizmeti sunmak için gereken ölçüde, aşağıdaki alı
 | iyzico Ödeme Hizmetleri A.Ş. | Ad soyad, e-posta, T.C. kimlik no, IP adresi, ödeme tutarı | Ödemenin alınması ve doğrulanması |
 | Bağlı veli | Öğrencinin çalışma özeti, deneme sonuçları, rozetleri | Veli takibi (öğrencinin paylaştığı bağlantı koduyla) |
 | Sınıfın öğretmeni | Öğrencinin adı, ödev sonuçları, haftalık çözülen soru sayısı | Ödev ve sınıf takibi (öğrencinin katıldığı sınıf için) |
+| Çözüm ekibindeki öğretmenler | Öğrencinin adı ve soyadının baş harfi, sınıf düzeyi, gönderdiği soru fotoğrafı ve notu | "Öğretmene Sor" sorusunun cevaplanması |
 | Yetkili kamu kurum ve kuruluşları | Talep edilen veriler | Hukuki yükümlülük |
 
 **Yurt dışı**
@@ -6227,7 +6451,11 @@ if not _fresh_user:
 st.session_state["user"] = _fresh_user
 USER: Dict[str, Any] = _fresh_user
 ROLE: str = USER["role"]
-ALLOWED_PAGES: List[str] = ROLE_PAGES.get(ROLE, PAGES)
+ALLOWED_PAGES: List[str] = list(ROLE_PAGES.get(ROLE, PAGES))
+if is_solver(USER):
+    ALLOWED_PAGES.append("Soru Havuzu")
+if is_team_admin(USER):
+    ALLOWED_PAGES.append("Ekip Raporu")
 
 # ==============================================================================
 # SESSION STATE BAŞLATMA & KALICI VERİ YÜKLEME
@@ -6503,6 +6731,41 @@ def start_review_exam(items: List[Dict[str, Any]]) -> None:
     st.session_state.pop("last_exam_report", None)
     record_activity("Aralıklı Tekrar", f"{len(items)} soruluk tekrar testi başlatıldı")
     navigate_to("Öğrenci Portalı & Çözüm")
+
+
+def compress_photo(raw: bytes, max_side: int = 1600) -> Tuple[str, str]:
+    """Fotoğrafı döndürür, küçültür, JPEG'e çevirir; (base64, mime) döner."""
+    import base64
+    from PIL import Image, ImageOps
+
+    try:
+        img = Image.open(io.BytesIO(raw))
+        img = ImageOps.exif_transpose(img)
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.thumbnail((max_side, max_side))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=78, optimize=True)
+    except Exception as exc:
+        raise ValueError("Fotoğraf okunamadı. JPG ya da PNG yükleyin.") from exc
+    return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
+
+
+def show_help_image(request_id: int, kind: str, caption: str = "") -> None:
+    import base64
+
+    img = db.get_help_image(request_id, kind)
+    if img:
+        st.image(base64.b64decode(img["data_b64"]), caption=caption or None, width="stretch")
+
+
+def short_name(name: str) -> str:
+    """Çözüm ekibine öğrencinin yalnızca adı ve soyadının baş harfi gösterilir."""
+    parts = (name or "Öğrenci").split()
+    return parts[0] + (f" {parts[-1][0]}." if len(parts) > 1 else "")
+
+
+HELP_STATUS_LABEL = {"bekliyor": "Sırada", "alindi": "Öğretmen inceliyor", "cevaplandi": "Cevaplandı"}
 
 
 def render_lesson_video(url: str) -> None:
@@ -6841,6 +7104,15 @@ if current_page == "Ana Sayfa":
         due = gamify.due_reviews(st.session_state.get("error_notebook_2028", []))
         pending = [a for a in db.student_assignments(USER["id"]) if not a.get("submitted_at")]
         greeting("Bugün de biraz ilerleyelim. Küçük adımlar, büyük netler.")
+        _new_ans = db.help_unseen_answers(USER["id"])
+        if _new_ans:
+            na1, na2 = st.columns([4, 1], vertical_alignment="center")
+            with na1:
+                st.markdown(f'<div class="kp-banner kp-banner-hw"><b>{_new_ans} sorun</b> öğretmen tarafından '
+                            f'cevaplandı.</div>', unsafe_allow_html=True)
+            with na2:
+                if st.button("Cevabı gör", key="home_help", type="primary", width="stretch"):
+                    navigate_to("Öğretmene Sor")
 
         t1, t2, t3 = st.columns(3, gap="medium")
         with t1:
@@ -7067,6 +7339,16 @@ if current_page == "Ana Sayfa":
     else:
         classes = db.teacher_classes(USER["id"])
         greeting("Sınıflarınız ve ödevleriniz tek ekranda.")
+        if is_solver(USER):
+            _pool_n = db.help_pool_count()
+            if _pool_n:
+                hp1, hp2 = st.columns([4, 1], vertical_alignment="center")
+                with hp1:
+                    st.markdown(f'<div class="kp-banner kp-banner-review">Soru havuzunda <b>{_pool_n} öğrenci sorusu</b> '
+                                f'cevap bekliyor.</div>', unsafe_allow_html=True)
+                with hp2:
+                    if st.button("Havuza git", key="home_pool", type="primary", width="stretch"):
+                        navigate_to("Soru Havuzu")
         _bc = db.bank_counts(USER["id"])
         if _bc["taslak"]:
             hb1, hb2 = st.columns([4, 1], vertical_alignment="center")
@@ -8307,6 +8589,12 @@ elif current_page == "Paketler & Abonelik Vitrini":
 # FOTOĞRAFLA ÇÖZ (öğrenci)
 # ==============================================================================
 elif current_page == "Fotoğrafla Çöz":
+    if "Öğretmene Sor" in ALLOWED_PAGES:
+        fx1, fx2 = st.columns([4, 1], vertical_alignment="center")
+        fx1.caption("Yapay zekâ anında cevap verir. Bir öğretmenin çözümünü istersen soruyu öğretmen ekibimize gönder.")
+        with fx2:
+            if st.button("Öğretmene sor", key="photo_to_help", width="stretch", icon=":material/contact_support:"):
+                navigate_to("Öğretmene Sor")
     ph1, ph2 = st.columns([1.2, 1])
     with ph1:
         src_mode = st.segmented_control("Kaynak", ["Dosya yükle", "Kamera"], default="Dosya yükle",
@@ -8635,6 +8923,216 @@ elif current_page == "Sınıflarım":
                 with st.expander(f"{pr['student_name']} → {pr['parent_name']}"):
                     st.text(body)
                     st.link_button("WhatsApp ile gönder", "https://wa.me/?text=" + urllib.parse.quote(body))
+
+# ==============================================================================
+# 12. ÖĞRETMENE SOR (ÖĞRENCİ) · SORU HAVUZU (ÇÖZÜM EKİBİ) · EKİP RAPORU (YÖNETİCİ)
+# ==============================================================================
+elif current_page == "Öğretmene Sor":
+    used_today = db.help_count_today(USER["id"])
+    left_today = max(0, HELP_DAILY_LIMIT - used_today)
+    a_col, b_col = st.columns([1.15, 1], gap="large")
+    with a_col:
+        with st.container(border=True, key="card_help_new"):
+            st.markdown("#### Yeni soru gönder")
+            st.caption(f"Bugün kalan hakkın: **{left_today} / {HELP_DAILY_LIMIT}**. Fotoğrafta adını ya da yüzünü gösterme.")
+            with st.form("help_form", clear_on_submit=True, border=False):
+                h_img = st.file_uploader("Sorunun fotoğrafı", type=["png", "jpg", "jpeg", "webp"], key="help_img")
+                grade_now = USER.get("grade") or GRADE_LEVELS_2027[3]
+                branches = get_branches_for_grade_2027(grade_now) or ["Matematik", "Türkçe", "Fen Bilimleri"]
+                h_branch = st.selectbox("Ders", branches, key="help_branch")
+                h_note = st.text_area("Nerede takıldın? (isteğe bağlı)", max_chars=500, height=90, key="help_note",
+                                      placeholder="Örn: B şıkkını işaretledim ama cevap C çıktı, nedenini anlamadım.")
+                sent = st.form_submit_button("Öğretmene gönder", type="primary", width="stretch",
+                                             disabled=left_today == 0)
+            if sent:
+                if h_img is None:
+                    st.error("Önce sorunun fotoğrafını ekle.")
+                else:
+                    try:
+                        b64, mime = compress_photo(h_img.getvalue())
+                        db.create_help_request(USER["id"], grade_now, h_branch, h_note, b64, mime, HELP_DAILY_LIMIT)
+                        record_activity("Öğretmene Sor", f"{h_branch} sorusu gönderildi")
+                        st.success("Sorun öğretmen ekibine gitti. Cevaplanınca burada ve ana sayfanda göreceksin.")
+                    except ValueError as exc:
+                        st.error(str(exc))
+    with b_col:
+        st.markdown("#### Nasıl işler?")
+        st.markdown(
+            "1. Sorunun net bir fotoğrafını çek, takıldığın yeri yaz.\n"
+            "2. Ekibimizdeki bir öğretmen soruyu üstlenir ve çözer.\n"
+            "3. Çözüm yazılı ya da öğretmenin el yazısıyla fotoğraf olarak gelir.\n"
+            "4. Anladıysan 👍, anlamadıysan 👎 ile bize bildir."
+        )
+
+    st.markdown("#### Sorularım")
+    mine = db.help_requests_for_student(USER["id"])
+    if not mine:
+        st.info("Henüz soru göndermedin.")
+    for hq in mine:
+        status = HELP_STATUS_LABEL.get(hq["status"], hq["status"])
+        when = str(hq["created_at"])[:16].replace("T", " ")
+        is_new = hq["status"] == "cevaplandi" and hq.get("rating") is None
+        with st.expander(f"{hq.get('branch') or 'Soru'} · {when} · {status}" + (" · YENİ" if is_new else ""),
+                         expanded=is_new):
+            q1, q2 = st.columns(2, gap="medium")
+            with q1:
+                st.caption("Senin sorun")
+                show_help_image(hq["id"], "soru")
+                if hq.get("note"):
+                    st.caption(f"Notun: {hq['note']}")
+            with q2:
+                if hq["status"] != "cevaplandi":
+                    st.info("Öğretmenler sorunu inceliyor. Cevaplanınca burada görünecek.")
+                else:
+                    st.caption("Öğretmenin cevabı")
+                    if hq.get("answer_text"):
+                        st.markdown(hq["answer_text"])
+                    show_help_image(hq["id"], "cevap")
+                    if hq.get("rating") is None:
+                        r1c, r2c = st.columns(2)
+                        if r1c.button("👍 Anladım", key=f"help_up_{hq['id']}", width="stretch"):
+                            db.rate_help(hq["id"], USER["id"], 1)
+                            st.rerun()
+                        if r2c.button("👎 Anlamadım", key=f"help_down_{hq['id']}", width="stretch"):
+                            db.rate_help(hq["id"], USER["id"], -1)
+                            st.toast("Geri bildirimin için teşekkürler. İstersen notunu açarak yeniden sorabilirsin.")
+                            st.rerun()
+                    else:
+                        st.caption("Geri bildirimin: " + ("👍 Anladım" if hq["rating"] > 0 else "👎 Anlamadım"))
+
+elif current_page == "Soru Havuzu":
+    claimed = db.help_claimed_by(USER["id"])
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Havuzda bekleyen", db.help_pool_count())
+    m2.metric("Üzerimdeki sorular", f"{len(claimed)} / {HELP_MAX_CLAIMS}")
+    _month0 = date.today().replace(day=1).isoformat()
+    _mine_stats = next((g for g in db.help_team_stats(_month0, "9999") if g["email"] == USER["email"]), None)
+    m3.metric("Bu ay cevapladığım", _mine_stats["answered"] if _mine_stats else 0)
+    st.caption(f"Üstlendiğiniz soru {db.HELP_CLAIM_MINUTES} dakika içinde cevaplanmazsa havuza geri döner.")
+
+    t_mine, t_pool = st.tabs([f"Üzerimdekiler ({len(claimed)})", "Havuz"])
+    with t_mine:
+        if not claimed:
+            st.info("Üzerinizde soru yok. **Havuz** sekmesinden bir soru üstlenin.")
+        for hq in claimed:
+            student = db.get_user(hq["student_id"]) or {}
+            with st.container(border=True, key=f"card_claim_{hq['id']}"):
+                st.markdown(f"**#{hq['id']} · {hq.get('branch') or '—'} · {hq.get('grade') or '—'}** · "
+                            f"{html.escape(short_name(student.get('name', '')))}")
+                c_img, c_ans = st.columns([1, 1.1], gap="large")
+                with c_img:
+                    show_help_image(hq["id"], "soru")
+                    if hq.get("note"):
+                        st.info(f"Öğrencinin notu: {hq['note']}")
+                with c_ans:
+                    ans_key = f"help_ans_{hq['id']}"
+                    if st.button("Yapay zekâdan taslak iste", key=f"help_ai_{hq['id']}", icon=":material/auto_awesome:"):
+                        import base64
+
+                        img = db.get_help_image(hq["id"], "soru")
+                        try:
+                            with st.spinner("Taslak hazırlanıyor..."):
+                                draft = call_gemini_vision(
+                                    base64.b64decode(img["data_b64"]), img["mime"],
+                                    f"Öğrencinin notu: {hq.get('note') or '-'}. Bu soruyu {hq.get('grade') or ''} "
+                                    "düzeyindeki bir öğrenciye adım adım, kısa ve anlaşılır biçimde çöz. Sonunda doğru cevabı yaz.",
+                                    "Sen deneyimli bir Türk öğretmensin. Açıklamaların sade, doğru ve adım adım olsun.",
+                                )
+                            st.session_state[ans_key] = draft
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Taslak alınamadı: {exc}")
+                    with st.form(f"help_answer_form_{hq['id']}", border=False):
+                        a_text = st.text_area("Çözüm", key=ans_key, height=220,
+                                              help="Yapay zekâ taslağını mutlaka kontrol edip düzeltin.")
+                        a_img = st.file_uploader("Çözüm fotoğrafı (isteğe bağlı)", type=["png", "jpg", "jpeg", "webp"],
+                                                 key=f"help_ans_img_{hq['id']}")
+                        f1, f2 = st.columns(2)
+                        send = f1.form_submit_button("Cevabı gönder", type="primary", width="stretch")
+                        release = f2.form_submit_button("Havuza bırak", width="stretch")
+                    if send:
+                        try:
+                            ab64, amime = compress_photo(a_img.getvalue()) if a_img is not None else ("", "")
+                            db.answer_help(hq["id"], USER["id"], a_text, ab64, amime)
+                            if student.get("email") and not student["email"].endswith(db.GENERATED_EMAIL_DOMAIN):
+                                try:
+                                    cfg = _smtp_cfg()
+                                    if reports.smtp_ready(cfg):
+                                        reports.send_email(
+                                            cfg, student["email"], "Kurşun Kalem • Sorun cevaplandı",
+                                            f"Merhaba {student.get('name', '')},\n\nGönderdiğin {hq.get('branch') or ''} sorusu "
+                                            "öğretmenimiz tarafından cevaplandı. Cevabı görmek için Öğretmene Sor sayfasına gir.\n\n"
+                                            "Kurşun Kalem Dijital Ofis",
+                                        )
+                                except Exception:
+                                    pass
+                            st.session_state.pop(ans_key, None)
+                            st.toast(f"#{hq['id']} cevaplandı.")
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                    if release:
+                        db.release_help(hq["id"], USER["id"])
+                        st.session_state.pop(ans_key, None)
+                        st.rerun()
+
+    with t_pool:
+        all_branches = sorted({b for g in GRADE_LEVELS_2027 for b in get_branches_for_grade_2027(g)})
+        pf = st.selectbox("Ders", ["Tümü"] + all_branches, key="pool_branch")
+        pool = db.help_pool(None if pf == "Tümü" else pf)
+        if not pool:
+            st.success("Havuzda bekleyen soru yok.")
+        full = len(claimed) >= HELP_MAX_CLAIMS
+        if full and pool:
+            st.warning(f"Aynı anda en fazla {HELP_MAX_CLAIMS} soru üstlenebilirsiniz. Önce üzerinizdekileri cevaplayın.")
+        for hq in pool[:20]:
+            waited = max(0, int((datetime.now() - datetime.fromisoformat(str(hq["created_at"]))).total_seconds() // 60))
+            with st.container(border=True, key=f"card_pool_{hq['id']}"):
+                p1, p2 = st.columns([1, 1.6], gap="medium")
+                with p1:
+                    show_help_image(hq["id"], "soru")
+                with p2:
+                    st.markdown(f"**#{hq['id']} · {hq.get('branch') or '—'}** · {hq.get('grade') or '—'}")
+                    st.caption(f"{waited} dakikadır bekliyor")
+                    if hq.get("note"):
+                        st.write(hq["note"])
+                    if st.button("Üstlen", key=f"claim_{hq['id']}", type="primary", disabled=full):
+                        if db.claim_help(hq["id"], USER["id"]):
+                            st.rerun()
+                        else:
+                            st.warning("Bu soruyu az önce başka bir öğretmen aldı.")
+
+elif current_page == "Ekip Raporu":
+    months = []
+    d0 = date.today().replace(day=1)
+    for _ in range(6):
+        months.append(d0)
+        d0 = (d0 - timedelta(days=1)).replace(day=1)
+    tr_months = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+    m_sel = st.selectbox("Dönem", months, format_func=lambda d: f"{tr_months[d.month - 1]} {d.year}", key="team_month")
+    m_end = (m_sel.replace(day=28) + timedelta(days=4)).replace(day=1)
+    stats = db.help_team_stats(m_sel.isoformat(), m_end.isoformat())
+    total = sum(g["answered"] for g in stats)
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Cevaplanan soru", total)
+    k2.metric("Havuzda bekleyen", db.help_pool_count())
+    rated = sum(g["up"] + g["down"] for g in stats)
+    k3.metric("Memnuniyet", f"%{round(100 * sum(g['up'] for g in stats) / rated)}" if rated else "—")
+    if not stats:
+        st.info("Bu dönemde cevaplanan soru yok.")
+    else:
+        table = [{"Öğretmen": g["name"], "E-posta": g["email"], "Cevap": g["answered"],
+                  "Ortanca süre (dk)": g["median_minutes"], "👍": g["up"], "👎": g["down"]} for g in stats]
+        st.dataframe(table, width="stretch", hide_index=True)
+        csv_buf = io.StringIO()
+        csv_buf.write("Öğretmen;E-posta;Cevap;Ortanca süre (dk);Anladım;Anlamadım\n")
+        for g in stats:
+            csv_buf.write(f"{g['name']};{g['email']};{g['answered']};{g['median_minutes'] or ''};{g['up']};{g['down']}\n")
+        st.download_button("Ödeme listesi olarak indir (Excel'de açılır)", csv_buf.getvalue().encode("utf-8-sig"),
+                           file_name=f"cozum_ekibi_{m_sel.strftime('%Y_%m')}.csv", mime="text/csv",
+                           icon=":material/download:")
+    st.caption("Ekibe öğretmen eklemek için Streamlit Secrets'taki [ekip] bölümüne e-posta adresini yazın; "
+               "o kişi bu adresle öğretmen olarak kayıt olmalıdır.")
 
 # ==============================================================================
 # 11. SORU BANKAM (ÖĞRETMEN: TASLAK → ONAY → ÖDEV)
