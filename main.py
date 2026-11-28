@@ -1770,13 +1770,13 @@ except Exception:
     pass
 
 st.set_page_config(
-    page_title="Kurşun Kalem Dijital Ofis · Yapay Zekâ Destekli Eğitim Platformu",
+    page_title="Kurşun Kalem Dijital Okul · Yapay Zekâ Destekli Eğitim Platformu",
     page_icon="✏️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-BRAND_NAME = "KURŞUN KALEM DİJİTAL OFİS"
+BRAND_NAME = "KURŞUN KALEM DİJİTAL OKUL"
 # İletişim: kendi numaranı yazana kadar boş bırak; boşsa sitede telefon gösterilmez.
 SUPPORT_PHONE = ""  # örn. "0532 000 00 00"
 SUPPORT_EMAIL = "destek@kursunkalemdijitalofis.com.tr"
@@ -1794,7 +1794,7 @@ def _support_line_html() -> str:
     parts = [p for p in parts if p]
     return ("Destek: " + " · ".join(parts)) if parts else ""
 BRAND_SHORT = "Kurşun Kalem"
-BRAND_TAGLINE = "2027 Hedefli Soru & Redaksiyon Fabrikası • Dijimentor • Veli & B2B Dijital Ofis"
+BRAND_TAGLINE = "2027 Hedefli Soru & Redaksiyon Fabrikası • Dijimentor • Veli & Kurum Dijital Okulu"
 DEFAULT_MODEL = "gemini-2.5-flash"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
 STATE_FILE_PATH = Path(".kursun_kalem_ofis_2028_state.json")
@@ -1906,7 +1906,7 @@ HERO_SHOWCASE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 
     <polygon points="-2.5,28 2.5,28 0,34" fill="#0F172A"/>
   </g>
   <text x="336" y="266" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="10" font-weight="800" fill="#FACC15" letter-spacing="0.8">KURŞUN KALEM</text>
-  <text x="336" y="279" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="8.5" font-weight="600" fill="#E2E8F0">Dijital Ofis Vitrini</text>
+  <text x="336" y="279" text-anchor="middle" font-family="Inter, Arial, sans-serif" font-size="8.5" font-weight="600" fill="#E2E8F0">Dijital Okul</text>
 </svg>"""
 
 
@@ -2050,7 +2050,7 @@ FREE_PLAN: Dict[str, Any] = {
 PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
     "Ana Sayfa": (
         "Genel Bakış, 2027 Kademe Vitrini & Kişisel Akış",
-        "Kademe seçimi, eksik kazanım öncelik sırası, 2027 LGS ve YKS geri sayımı ile dijital ofis özeti.",
+        "Kademe seçimi, eksik kazanım öncelik sırası, 2027 LGS ve YKS geri sayımı ile genel özet.",
     ),
     "Soru & Redaksiyon Fabrikası": (
         "Maarif Modeli Soru & Kalite Stüdyosu",
@@ -2797,26 +2797,26 @@ PARENT_MESSAGE_TOPICS: Dict[str, Dict[str, Any]] = {
         "templates": {
             "Haftalık Soru ve Net Özeti": (
                 "Sayın {parent_name},\n\n"
-                "Kurşun Kalem Dijital Ofis platformunda öğrencimiz {student_name} ({grade}) "
+                "Kurşun Kalem Dijital Okul platformunda öğrencimiz {student_name} ({grade}) "
                 "bu hafta toplam {weekly_solved} soru çözmüştür. "
                 "{correct_count} doğru, {wrong_count} yanlış ve {blank_count} boş ile "
                 "%{accuracy} başarı oranı elde edilmiştir.\n\n"
                 "Güçlü Kazanım: {strong_topic}\n"
                 "Pekiştirilmesi Önerilen Alan: {weak_topic}\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Türkiye Yüzyılı Maarif Modeli Kazanım Analizi": (
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name}'in Türkiye Yüzyılı Maarif Modeli beceri temelli kazanım tablosu güncellenmiştir. "
                 "'{strong_topic}' alanında güçlü bir ilerleme kaydedilirken, '{weak_topic}' kazanımında "
                 "ek pekiştirme testleri tanımlanmıştır.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Deneme Sınavı ve 2027 LGS Değerlendirmesi": (
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name}'in son deneme performansında doğruluk oranı %{accuracy} seviyesindedir. "
                 "Bir sonraki deneme oturumumuz {next_exam_date} tarihinde '{next_exam_name}' adıyla yapılacaktır.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
         },
     },
@@ -2831,19 +2831,19 @@ PARENT_MESSAGE_TOPICS: Dict[str, Dict[str, Any]] = {
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name}, haftalık Dijimentor çalışma planının %{mentor_completion} "
                 "kısmını tamamlamıştır. Düzenli çalışma temposu net artışını desteklemektedir.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Aktif Kullanım ve Düzenlilik": (
                 "Sayın {parent_name},\n\n"
                 "{student_name} bu hafta platformda düzenli soru ve mini test çözümü gerçekleştirmiştir. "
                 "Günlük kısa tekrar rutinlerinin sürdürülmesi önerilmektedir.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Eksik Telafi Uyarıları": (
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name}'in '{weak_topic}' kazanımındaki telafi görevlerinin tamamlanması "
                 "konu bütünlüğü açısından önem taşımaktadır.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
         },
     },
@@ -2858,19 +2858,19 @@ PARENT_MESSAGE_TOPICS: Dict[str, Dict[str, Any]] = {
                 "Sayın {parent_name},\n\n"
                 "{next_exam_date} tarihinde '{next_exam_name}' sınav oturumu yapılacaktır. "
                 "Öğrencimiz {student_name}'in sınav saatinden 15 dakika önce hazır bulunmasını rica ederiz.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Ödev ve Etkinlik Bilgilendirmesi": (
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name} için '{weak_topic}' ve '{strong_topic}' odaklı "
                 "haftalık çalışma görevi tanımlanmıştır.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Özel Dönem Bilgilendirmeleri": (
                 "Sayın {parent_name},\n\n"
-                "Kurşun Kalem Dijital Ofis 2027 kamp ve kazanım tekrar programları aktif edilmiştir. "
+                "Kurşun Kalem Dijital Okul 2027 kamp ve kazanım tekrar programları aktif edilmiştir. "
                 "Detaylara panel üzerinden ulaşabilirsiniz.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
         },
     },
@@ -2885,19 +2885,19 @@ PARENT_MESSAGE_TOPICS: Dict[str, Dict[str, Any]] = {
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name} hesabında {rem_questions} soru üretim kotası ve "
                 "{rem_mentor} Dijimentor plan hakkı tanımlıdır.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Ödeme ve Fatura Bilgilendirmesi": (
                 "Sayın {parent_name},\n\n"
                 "Abonelik ve ödeme bilgilendirmeleri {parent_email} adresine iletilmektedir. "
                 "Her türlü soru için Veli Takip Paneli üzerinden bize ulaşabilirsiniz.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
             "Destek ve Veli-Öğretmen İletişimi": (
                 "Sayın {parent_name},\n\n"
                 "Öğrencimiz {student_name}'in gelişim süreciyle ilgili rehberlik ve öğretmen görüşmesi "
                 "taleplerinizi Veli Takip Paneli üzerinden iletebilirsiniz.\n\n"
-                "Kurşun Kalem Dijital Ofis"
+                "Kurşun Kalem Dijital Okul"
             ),
         },
     },
@@ -3869,7 +3869,7 @@ st.markdown(f"<style>{css_to_inject}</style>", unsafe_allow_html=True)
 # ==============================================================================
 SPLASH_ENABLED = False  # Açılış animasyonu ilk görünümü ~3 sn geciktiriyordu
 SPLASH_TITLE = "Kurşun Kalem"
-SPLASH_SUBTITLE = "Dijital Ofis"
+SPLASH_SUBTITLE = "Dijital Okul"
 
 SPLASH_HTML = """
 <style>
@@ -4887,7 +4887,7 @@ def render_countdown_boxes(target: datetime) -> None:
 
 
 def render_page_strip(page_name: str) -> None:
-    title, desc = PAGE_DESCRIPTIONS.get(page_name, (page_name, "Kurşun Kalem Dijital Ofis 2027 çalışma alanı."))
+    title, desc = PAGE_DESCRIPTIONS.get(page_name, (page_name, "Kurşun Kalem Dijital Okul 2027 çalışma alanı."))
     st.markdown(
         f"""
         <div class="kp-page-strip">
@@ -5682,7 +5682,7 @@ def kvkk_bicim() -> Dict[str, str]:
     return {k: (kvkk_doldurulmus(k) or "(yakında eklenecek)") for k in KVKK_BILGI}
 
 KVKK_AYDINLATMA_MD = """
-Kurşun Kalem Dijital Ofis olarak, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") uyarınca, platformumuzu kullanan öğrenci, veli ve öğretmenlerin kişisel verilerini nasıl işlediğimizi aşağıda açıklıyoruz. Bu metin bilgilendirme amaçlıdır; sizden onay istenmez.
+Kurşun Kalem Dijital Okul platformunun kurucusu ve işleteni Kurşun Kalem Dijital Ofis olarak, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") uyarınca, platformumuzu kullanan öğrenci, veli ve öğretmenlerin kişisel verilerini nasıl işlediğimizi aşağıda açıklıyoruz. Bu metin bilgilendirme amaçlıdır; sizden onay istenmez.
 
 #### 1. Veri sorumlusu
 
@@ -5830,7 +5830,7 @@ sözleşme kurulmadan önce sizi bilgilendirmek için hazırlanmıştır.
 | KEP | {kep} |
 
 #### 2. Hizmetin temel nitelikleri
-Kurşun Kalem Dijital Ofis, internet üzerinden sunulan bir eğitim hizmetidir:
+Kurşun Kalem Dijital Okul, internet üzerinden sunulan bir eğitim hizmetidir:
 - **Abonelik paketleri:** Seçilen paketin kapsamındaki aylık soru üretim kotası, Dijimentor planları ve ilgili modüllere erişim.
 - **Öğretmene Sor soru paketleri:** Öğrencinin gönderdiği her soru fotoğrafının, çözüm ekibimizdeki bir öğretmen tarafından
   yazılı ve/veya fotoğraflı çözümle cevaplanması. Bir soru = bir kredi.
@@ -5930,7 +5930,7 @@ LEGAL_KULLANIM_MD = """
 **KULLANIM ŞARTLARI**
 
 #### 1. Hizmet
-Kurşun Kalem Dijital Ofis ("Platform"), {unvan} tarafından sunulan; öğretmen, öğrenci ve velilere yönelik bir eğitim platformudur.
+Kurşun Kalem Dijital Okul ("Platform"), {unvan} tarafından sunulan; öğretmen, öğrenci ve velilere yönelik bir eğitim platformudur.
 Platformu kullanarak bu şartları kabul etmiş olursunuz.
 
 #### 2. Hesaplar
@@ -6128,10 +6128,10 @@ def _forgot_password() -> None:
                 if made:
                     user_fp, code = made
                     reports.send_email(
-                        cfg, user_fp["email"], "Kurşun Kalem Dijital Ofis • Şifre sıfırlama kodu",
+                        cfg, user_fp["email"], "Kurşun Kalem Dijital Okul • Şifre sıfırlama kodu",
                         f"Merhaba {user_fp['name']},\n\nŞifre sıfırlama kodunuz: {code}\n\n"
                         f"Kod {db.RESET_TTL_MIN} dakika geçerlidir. Bu isteği siz yapmadıysanız bu e-postayı yok sayın; "
-                        "şifreniz değişmez.\n\nKurşun Kalem Dijital Ofis",
+                        "şifreniz değişmez.\n\nKurşun Kalem Dijital Okul",
                     )
                 st.session_state["fp_sent"] = True
                 st.success("Bu e-posta kayıtlıysa kod gönderildi. Gelen kutunuzu (ve gereksiz klasörünü) kontrol edin.")
@@ -6568,12 +6568,12 @@ def _demo_mailto() -> str:
     subject = urllib.parse.quote("Kurum demosu talebi")
     body = urllib.parse.quote(
         "Merhaba,\n\nKurum adı:\nŞehir:\nÖğrenci sayısı:\nÖğretmen sayısı:\nTelefon:\n\n"
-        "Kurşun Kalem Dijital Ofis için demo görüşmesi talep ediyoruz."
+        "Kurşun Kalem Dijital Okul için demo görüşmesi talep ediyoruz."
     )
     return f"mailto:{SUPPORT_EMAIL}?subject={subject}&body={body}"
 
 
-@st.dialog("Kurşun Kalem Dijital Ofis")
+@st.dialog("Kurşun Kalem Dijital Okul")
 def auth_dialog(mode: str = "login") -> None:
     """Giriş / kayıt penceresi. mode: 'login' ya da 'register'."""
     intent_title = st.session_state.get("post_login_title")
@@ -6613,7 +6613,7 @@ def _lp_app_window() -> str:
         <div class="lp-shot-bar"><i></i><i></i><i></i><span>kursunkalem · Sınıflarım</span></div>
         <div class="lp-app">
             <div class="lp-app-side">
-                <div class="lp-side-brand"><img src="{LOGO_DATA_URI}" alt=""/>Dijital Ofis</div>
+                <div class="lp-side-brand"><img src="{LOGO_DATA_URI}" alt=""/>Dijital Okul</div>
                 <div class="lp-side-item">Ana Sayfa</div>
                 <div class="lp-side-item">Soru Bankam</div>
                 <div class="lp-side-item on">Sınıflarım</div>
@@ -6661,7 +6661,7 @@ def render_landing() -> None:
                 f"""
                 <div class="lp lp-nav">
                     <div class="lp-brand" style="--lp-d:{brand_delay};"><img src="{LOGO_DATA_URI}" alt=""/>
-                        <span class="lp-brand-word"><span class="lp-brand-text">Kurşun Kalem Dijital Ofis</span>{LP_PENCIL_SVG}</span></div>
+                        <span class="lp-brand-word"><span class="lp-brand-text">Kurşun Kalem Dijital Okul</span>{LP_PENCIL_SVG}</span></div>
                     <div class="lp-nav-links">
                         <a href="#nasil-calisir">Nasıl Çalışır?</a>
                         <a href="#veliler">Veliler İçin</a>
@@ -7024,7 +7024,7 @@ def render_landing() -> None:
         ] if x
     )
     st.markdown(
-        f'<div class="lp lp-footer"><span>© {datetime.now().year} Kurşun Kalem Dijital Ofis</span>'
+        f'<div class="lp lp-footer"><span>© {datetime.now().year} Kurşun Kalem Dijital Okul · bir Kurşun Kalem Dijital Ofis kuruluşudur</span>'
         f"<span>{contact}</span></div>",
         unsafe_allow_html=True,
     )
@@ -7251,7 +7251,7 @@ with st.sidebar:
             <img src="{LOGO_DATA_URI}" alt=""/>
             <div>
                 <div class="kp-sidebar-brand-title">{BRAND_SHORT}</div>
-                <div class="kp-sidebar-brand-sub">Dijital Ofis</div>
+                <div class="kp-sidebar-brand-sub">Dijital Okul</div>
             </div>
         </div>
         """,
@@ -7381,7 +7381,7 @@ with st.sidebar:
 st.markdown(
     f"""
     <div class="kp-topbar">
-        <span class="kp-topbar-brand">Kurşun Kalem Dijital Ofis</span>
+        <span class="kp-topbar-brand">Kurşun Kalem Dijital Okul</span>
         <span>{_support_line_html()}</span>
     </div>
     """,
@@ -8142,7 +8142,7 @@ elif current_page == "Soru & Redaksiyon Fabrikası":
                     outcome = st.selectbox("Hedef Kazanım", outcomes, key="fab_outcome_sel")
 
                 if "fab_theme_inp" not in st.session_state:
-                    st.session_state["fab_theme_inp"] = st.session_state.get("factory_focus_topic") or "2027 DİJİTAL OFİS & HAYAT"
+                    st.session_state["fab_theme_inp"] = st.session_state.get("factory_focus_topic") or "2027 DİJİTAL OKUL & HAYAT"
                 context_theme = st.text_input("Bağlam / Tema / Senaryo", key="fab_theme_inp")
             with r1c3:
                 production_mode = st.radio(
@@ -9816,7 +9816,7 @@ elif current_page == "Soru Havuzu":
                                             cfg, student["email"], "Kurşun Kalem • Sorun cevaplandı",
                                             f"Merhaba {student.get('name', '')},\n\nGönderdiğin {hq.get('branch') or ''} sorusu "
                                             "öğretmenimiz tarafından cevaplandı. Cevabı görmek için Öğretmene Sor sayfasına gir.\n\n"
-                                            "Kurşun Kalem Dijital Ofis",
+                                            "Kurşun Kalem Dijital Okul",
                                         )
                                 except Exception:
                                     pass
