@@ -315,7 +315,8 @@ _MIGRATIONS = [("assignments", "video_url", "TEXT"),
                ("classes", "stars_public", "INTEGER"),
                ("lessons", "seviye", "TEXT"),
                ("lesson_videos", "seviye", "TEXT"),
-               ("student_items", "group_level", "TEXT")]
+               ("student_items", "group_level", "TEXT"),
+               ("users", "title", "TEXT")]
 
 # Şema her değiştiğinde bu değer değişir; uygulama bunu görünce tabloları yeniden kontrol eder
 SCHEMA_VERSION = hashlib.sha1((_SCHEMA_SQLITE + repr(_MIGRATIONS)).encode("utf-8")).hexdigest()[:12]
@@ -616,6 +617,14 @@ def update_name(user_id: int, name: str) -> None:
     if len(clean) > 80:
         raise ValueError("Ad soyad en fazla 80 karakter olabilir.")
     _x("UPDATE users SET name = ? WHERE id = ?", (clean, user_id))
+
+
+def set_user_title(user_id: int, title: str) -> None:
+    """Hesapta rolün yerine gösterilecek unvan (ör. 'Kurucu - Kurum Avukatı'); boş metin unvanı kaldırır."""
+    clean = re.sub(r"\s+", " ", str(title or "")).strip()
+    if len(clean) > 60:
+        raise ValueError("Unvan en fazla 60 karakter olabilir.")
+    _x("UPDATE users SET title = ? WHERE id = ?", (clean or None, user_id))
 
 
 def update_grade(user_id: int, grade: str) -> None:
@@ -1260,7 +1269,7 @@ def list_users(role: Optional[str] = None, query: str = "", since: Optional[str]
         where.append("u.created_at >= ?")
         params.append(since)
     return _q(
-        "SELECT u.id, u.name, u.email, u.role, u.grade, u.created_at, c.name AS child_name, "
+        "SELECT u.id, u.name, u.email, u.role, u.grade, u.title, u.created_at, c.name AS child_name, "
         "(SELECT MAX(a.day) FROM activity_days a WHERE a.user_id = u.id) AS last_active, "
         "(SELECT COUNT(*) FROM classes k WHERE k.teacher_id = u.id) AS class_count, "
         "(SELECT COUNT(*) FROM class_members m WHERE m.user_id = u.id) AS joined_classes "
@@ -2182,6 +2191,7 @@ db = SimpleNamespace(
     update_bank_question=update_bank_question,
     update_grade=update_grade,
     update_name=update_name,
+    set_user_title=set_user_title,
     user_badges=user_badges,
     verify_password=verify_password,
     week_key=week_key,
@@ -2902,8 +2912,13 @@ FOUNDER_ALL_BADGES = True
 
 
 def role_label(user: Optional[Dict[str, Any]]) -> str:
+    """Hesapta görünen rol: yöneticinin verdiği unvan varsa o, yoksa kurucular için 'Kurucu / Öğretmen', diğerleri için rol."""
     if not user:
         return ""
+    fresh = get_user(int(user["id"])) if user.get("id") else None  # unvan sonradan verildiyse yeniden giriş gerekmesin
+    title = ((fresh or user).get("title") or "").strip()
+    if title:
+        return title
     base = ROLE_LABELS.get(user.get("role"), user.get("role") or "")
     return f"{ADMIN_TITLE} / {base}" if is_team_admin(user) else base
 
@@ -12622,6 +12637,7 @@ elif current_page == "Kayıtlar":
         "Ad soyad": u["name"],
         "E-posta": "(öğretmenin açtığı hesap)" if str(u["email"]).endswith(gen_suffix) else u["email"],
         "Rol": db.ROLE_LABELS.get(u["role"], u["role"]),
+        "Unvan": u.get("title") or "",
         "Sınıf": u.get("grade") or "",
         "Ayrıntı": _detail(u),
         "Kayıt": datetime.fromisoformat(u["created_at"]).strftime("%d.%m.%Y %H:%M"),
@@ -12636,6 +12652,25 @@ elif current_page == "Kayıtlar":
                            file_name=f"kayitlar_{date.today().isoformat()}.csv", mime="text/csv", icon=":material/download:")
         st.caption("Bu liste kişisel veri içerir: yalnızca yöneticiler görür. İndirdiğiniz dosyayı KVKK'ya uygun saklayın, "
                    "paylaşmayın ve işiniz bitince silin.")
+
+    st.markdown("#### Unvan Ver")
+    with st.container(border=True):
+        st.caption("Verdiğiniz unvan, kişinin hesabında rolünün yerine görünür (ör. Kurucu - Kurum Avukatı). "
+                   "Unvan yalnızca bir etikettir; yetki vermez. Kaldırmak için kutuyu boşaltıp kaydedin.")
+        tc1, tc2, tc3 = st.columns([2, 2, 1], vertical_alignment="bottom")
+        t_email = tc1.text_input("E-posta", key="title_email").strip().lower()
+        t_user = db.get_user_by_email(t_email) if t_email else None
+        t_value = tc2.text_input("Unvan", value=(t_user or {}).get("title") or "", key=f"title_val_{(t_user or {}).get('id', 0)}",
+                                 placeholder="Örn: Kurucu - Kurum Avukatı", max_chars=60)
+        if tc3.button("Kaydet", key="title_save", type="primary", width="stretch", disabled=not t_user):
+            try:
+                db.set_user_title(int(t_user["id"]), t_value)
+                record_activity("Kayıtlar", f"Unvan güncellendi (id {t_user['id']})")
+                st.success(f"{t_user['name']}: " + (f"unvan “{t_value.strip()}” olarak kaydedildi." if t_value.strip() else "unvan kaldırıldı."))
+            except ValueError as exc:
+                st.error(str(exc))
+        if t_email and not t_user:
+            st.warning("Bu e-postayla kayıtlı bir hesap yok.")
 
     st.markdown("#### Kaydı Sil")
     with st.container(border=True):
