@@ -7329,7 +7329,7 @@ def landing_stats_html() -> str:
 LANDING_CSS = """
 .stApp { background: #FFFFFF !important; background-image: none !important; }
 [data-testid="stHeader"] { background: rgba(255,255,255,0.92) !important; }
-.block-container { max-width: min(1200px, 92vw) !important; padding-top: 2.2rem !important; }
+.block-container { max-width: min(1360px, 94vw) !important; padding-top: 2.2rem !important; }
 .lp, .lp * { font-family: 'Inter', system-ui, sans-serif; }
 .lp h1, .lp h2, .lp h3, .lp-h { font-family: 'Plus Jakarta Sans', 'Inter', sans-serif !important; color: #0F172A; letter-spacing: -0.02em; }
 
@@ -7372,7 +7372,9 @@ LANDING_CSS = """
           border-bottom: 1px solid #EEF2F7; margin-bottom: 2.2rem; }
 .lp-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; color: #0F172A; font-size: 1.02rem; }
 .lp-brand img { width: 32px; height: 32px; border-radius: 8px; }
-.lp-nav-links { display: flex; gap: 1.6rem; font-size: 0.9rem; }
+.lp-nav-links { display: flex; align-items: center; gap: clamp(0.9rem, 1.6vw, 1.6rem); font-size: 0.9rem; white-space: nowrap; }
+.lp-brand, .lp-brand-word, .lp-brand-text { white-space: nowrap; }
+@media (max-width: 1250px) { .lp-nav-links a.lp-nav-opt { display: none; } }
 .lp-nav-links a { color: #475569 !important; text-decoration: none !important; }
 .lp-nav-links a:hover { color: #0F172A !important; }
 
@@ -7490,8 +7492,8 @@ LANDING_CSS = """
 .lp-hero-title { font-size: clamp(2.3rem, 4vw, 3.5rem); line-height: 1.08; letter-spacing: -0.03em !important; }
 .lp-hero-title span { color: #1D4ED8; }
 .lp-trustline { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; color: #64748B; font-size: 0.86rem; margin-top: 0.9rem; }
-.lp-trustline span::before { content: "•"; color: #CBD5E1; margin-right: 0.5rem; }
-.lp-trustline span:first-child::before { content: ""; margin: 0; }
+.lp-trustline span { white-space: nowrap; display: inline-flex; align-items: center; }
+.lp-trustline span::before { content: "✓"; color: #16A34A; font-weight: 800; margin-right: 0.35rem; }
 
 /* Uygulama penceresi */
 .lp-app { display: grid; grid-template-columns: 150px 1fr; min-height: 360px; }
@@ -7563,6 +7565,7 @@ LANDING_CSS = """
     background: #FEF9C3; border: 1px solid #FDE047; border-radius: 999px; padding: 0.3rem 0.8rem 0.3rem 0.35rem; margin-bottom: 0.9rem; }
 .lp-announce b { background: #0F172A; color: #FDE047; border-radius: 999px; padding: 0.1rem 0.55rem; font-size: 0.72rem; }
 .lp-announce:hover { border-color: #EAB308; }
+.lp-announce { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .lp-why { display: flex; flex-direction: column; gap: 1rem; margin-bottom: 1.1rem; }
 .lp-why > div { display: flex; gap: 0.8rem; align-items: flex-start; }
 .lp-why-ico { flex: 0 0 40px; height: 40px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E2E8F0; display: flex;
@@ -8461,13 +8464,20 @@ _APP_DIR = Path(__file__).resolve().parent
 LANDING_VIDEO_CANDIDATES = [_APP_DIR / "media" / "kursun_kalem_biz_kimiz.mp4", _APP_DIR / "kursun_kalem_biz_kimiz.mp4"]
 
 
-@st.cache_resource(show_spinner=False)
+@st.cache_resource(show_spinner=False, max_entries=2)
+def _read_video_cached(path_str: str, size: int, mtime: float) -> bytes:
+    """Boyut ve tarih anahtara dahil: dosya değişince yeni video kendiliğinden okunur."""
+    return Path(path_str).read_bytes()
+
+
 def _landing_video_bytes() -> Optional[bytes]:
-    """Video bir kez okunur ve bellekte tutulur (her ziyaretçide diskten okunmaz)."""
+    """Video bir kez okunur ve bellekte tutulur; GitHub'da değiştirilirse yenisi gelir."""
     for path in LANDING_VIDEO_CANDIDATES:
         try:
-            if path.is_file() and path.stat().st_size > 100_000:
-                return path.read_bytes()
+            if path.is_file():
+                stt = path.stat()
+                if stt.st_size > 100_000:
+                    return _read_video_cached(str(path), stt.st_size, stt.st_mtime)
         except OSError:
             continue
     return None
@@ -8570,7 +8580,7 @@ def render_landing() -> None:
 
     # ---------- Üst menü ----------
     with st.container(key="lp_navbar"):
-        nv_l, nv_t, nv_r1, nv_r2 = st.columns([5, 0.42, 0.9, 1.25], vertical_alignment="center")
+        nv_l, nv_t, nv_r1, nv_r2 = st.columns([6.2, 0.38, 0.95, 1.35], vertical_alignment="center", gap="small")
         with nv_l:
             st.markdown(
                 f"""
@@ -8582,7 +8592,7 @@ def render_landing() -> None:
                         <a href="#nasil-calisir">Nasıl Çalışır?</a>
                         <a href="#veliler">Veliler İçin</a>
                         <a href="#fiyatlar">Fiyatlar</a>
-                        <a href="#sss">Sık Sorulanlar</a>
+                        <a class="lp-nav-opt" href="#sss">Sık Sorulanlar</a>
                     </div>
                 </div>
                 """,
@@ -8595,19 +8605,19 @@ def render_landing() -> None:
                 st.session_state["lp_theme"] = "acik" if is_night else "gece"
                 st.rerun()
         with nv_r1:
-            if st.button("Giriş yap", key="lp_nav_login", width="stretch"):
+            if st.button("Giriş Yap", key="lp_nav_login", width="stretch"):
                 st.session_state["lp_auth_mode"] = "login"
         with nv_r2:
-            if st.button("Ücretsiz dene", key="lp_nav_trial", type="primary", width="stretch"):
+            if st.button("Ücretsiz Deneyin", key="lp_nav_trial", type="primary", width="stretch"):
                 _start_teacher_trial()
 
     # ---------- Üst bölüm ----------
-    hero_l, hero_r = st.columns([1.0, 1.15], gap="large", vertical_alignment="center")
+    hero_l, hero_r = st.columns([1.0, 1.3], gap="large", vertical_alignment="center")
     with hero_l:
         st.markdown(
             """
             <div class="lp">
-                <a class="lp-announce" href="#ders"><b>Yeni</b> Animasyonlu ders anlatımı: konu kalemle yazılarak, sesli anlatılıyor →</a>
+                <a class="lp-announce" href="#ders"><b>Yeni</b> Animasyonlu Ders Yayında: Kalemle Yazılır, Sesle Anlatılır →</a>
                 <span class="lp-eyebrow">Yapay Zekâ Destekli Eğitim Platformu</span>
                 <h1 class="lp-hero-title">Soru Hazırlayın, Ödev Verin, <em class="lp-hl">Veliye Rapor Gönderin.</em></h1>
                 <p class="lp-lead">
@@ -8622,14 +8632,14 @@ def render_landing() -> None:
             st.markdown(landing_stats_html(), unsafe_allow_html=True)
         b1, b2, _sp = st.columns([1.1, 1.1, 0.5])
         with b1:
-            if st.button("Ücretsiz deneyin", key="landing_teacher", type="primary", width="stretch"):
+            if st.button("Ücretsiz Deneyin", key="landing_teacher", type="primary", width="stretch"):
                 _start_teacher_trial()
         with b2:
             if demo_link:
-                st.link_button("Kurumum için demo iste", demo_link, width="stretch")
+                st.link_button("Kurumum İçin Demo İste", demo_link, width="stretch")
         st.markdown(
             '<div class="lp lp-trustline"><span>Kart bilgisi gerekmez</span><span>Kurulum yok</span>'
-            "<span>5–12. sınıf, LGS ve YKS</span><span>KVKK aydınlatma metni</span></div>",
+            "<span>5–12. sınıf, LGS ve YKS</span></div>",
             unsafe_allow_html=True,
         )
     with hero_r:
@@ -9003,10 +9013,10 @@ def render_landing() -> None:
                 unsafe_allow_html=True,
             )
         with cta_r:
-            if st.button("Öğretmen olarak ücretsiz dene", key="lp_cta_teacher", type="primary", width="stretch"):
+            if st.button("Öğretmen Olarak Ücretsiz Deneyin", key="lp_cta_teacher", type="primary", width="stretch"):
                 _start_teacher_trial()
             if demo_link:
-                st.link_button("Kurumum için demo iste", demo_link, width="stretch")
+                st.link_button("Kurumum İçin Demo İste", demo_link, width="stretch")
 
     # ---------- Altbilgi ----------
     with st.container(key="lp_footer"):
