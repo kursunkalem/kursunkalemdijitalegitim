@@ -3335,12 +3335,17 @@ LANDING_TEAM: List[Dict[str, str]] = []
 TEACHER_COUNT = 50
 # Kurucu mesajı: boş bırakılırsa bölüm görünmez
 FOUNDER_NAME = "Kurşun Kalem Dijital Ofis"
-FOUNDER_TITLE = "Kurucu · Kurşun Kalem Dijital Ofis"
+FOUNDER_TITLE = "Kurucu Ekip"
+# Paragraflar arasında boş satır (\n\n) bırakılır; son paragraf vurgulu gösterilir.
 FOUNDER_MESSAGE = (
-    "Kurşun Kalem'i, her öğrencinin nerede zorlandığını öğretmeni ve ailesi zamanında görsün diye kurduk. "
-    "Yapay zekâ işin yükünü alıyor; son sözü ise her zaman öğretmen söylüyor. "
-    "Gecemizi gündüzümüze kattık, öğretmenlerimize ve öğrencilerimize ulaştık. "
-    "Şimdi sıra sizde: çocuğunuzun gelişimini birlikte, adım adım takip edelim."
+    "Her akşam evlerde aynı soru sorulur: “Bugün dersler nasıldı?” Cevap çoğu zaman tek kelimedir: “İyi.” "
+    "Oysa o “iyi”nin arkasında bazen anlaşılmamış bir konu, söylenemeyen bir kaygı, "
+    "karnede ortaya çıkacak bir boşluk saklıdır.\n\n"
+    "Kurşun Kalem'i bu sessizliği bozmak için kurduk. Hiçbir çocuk “anlamadım” demekten çekindiği için geride kalmasın, "
+    "hiçbir anne baba çocuğunun zorlandığını sınav sonucunda öğrenmesin istedik.\n\n"
+    "Gecemizi gündüzümüze kattık, öğretmenlerimize ve öğrencilerimize ulaştık. Yapay zekâ yükü taşıyor; "
+    "ama çocuğunuzu tanıyan, ona inanan ve son sözü söyleyen her zaman bir öğretmen.\n\n"
+    "Her büyük hayal bir kurşun kalemle yazılmaya başlar. Çocuğunuzun hikâyesini birlikte yazalım."
 )
 # Veli / öğretmen yorumları: yalnızca GERÇEK ve izni alınmış yorumlar yazılır; boşken bölüm hiç görünmez.
 # örn. [{"metin": "Kızımın hangi konuda zorlandığını ilk kez net gördüm.", "kisi": "Ayşe H.", "rol": "8. sınıf velisi"}]
@@ -8280,7 +8285,8 @@ LANDING_CSS = """
 .lp-founder { position: relative; max-width: 860px; margin: 0 auto; border-radius: 24px; padding: 2.4rem 2.6rem 1.8rem;
     background: linear-gradient(135deg, #FFFBEB 0%, #FFFFFF 60%, #EFF6FF 100%); border: 1px solid #FDE68A; }
 .lp-founder-q { position: absolute; left: 1.4rem; top: -0.4rem; font-size: 6rem; line-height: 1; color: #FACC15; font-family: Georgia, serif; }
-.lp-founder p { font-size: 1.12rem; line-height: 1.7; color: #1E293B; margin: 0 0 1.3rem; }
+.lp-founder p { font-size: 1.08rem; line-height: 1.75; color: #1E293B; margin: 0 0 0.9rem; }
+.lp-founder p:last-of-type { font-size: 1.18rem; font-weight: 700; color: #1D4ED8; margin-bottom: 1.4rem; }
 .lp-founder-by { display: flex; align-items: center; gap: 0.8rem; }
 .lp-founder-by .lp-av { width: 52px; height: 52px; font-size: 1.05rem; margin: 0; }
 .lp-founder-by b { display: block; color: #0F172A; } .lp-founder-by small { color: #64748B; }
@@ -9648,7 +9654,7 @@ def render_landing() -> None:
     # ---------- Rakam şeridi (yalnızca gerçek bilgiler) ----------
     st.markdown(
         f'<div class="lp lp-proof">'
-        f'<div><b>{TEACHER_COUNT}</b><span>Kişilik Öğretmen Kadrosu</span></div>'
+        f'<div><b>{globals().get("TEACHER_COUNT", 50)}</b><span>Kişilik Öğretmen Kadrosu</span></div>'
         f'<div><b>✓</b><span>Öğretmen Onaylı Sorular</span></div>'
         f'<div><b>7/24</b><span>Zeki Kurşun Kalem Asistan</span></div>'
         f'<div><b>Her Hafta</b><span>Veliye Gelişim Özeti</span></div></div>',
@@ -10018,12 +10024,17 @@ def render_landing() -> None:
         )
 
     # ---------- Kurucu mesajı ----------
-    if FOUNDER_MESSAGE:
-        ini = "".join(w[0] for w in FOUNDER_NAME.split()[:2]).upper()
+    # Ayar satırları dosyada silinmiş ya da eksik kalmışsa sayfa çökmesin: varsayılanlar kullanılır
+    _f_msg = str(globals().get("FOUNDER_MESSAGE", "") or "")
+    _f_name = str(globals().get("FOUNDER_NAME", "Kurşun Kalem Dijital Ofis") or "Kurşun Kalem Dijital Ofis")
+    _f_title = str(globals().get("FOUNDER_TITLE", "Kurucu") or "Kurucu")
+    if _f_msg:
+        ini = "".join(w[0] for w in _f_name.split()[:2]).upper()
         st.markdown(
             f'<div class="lp lp-section"><div class="lp-founder"><div class="lp-founder-q">“</div>'
-            f'<p>{html.escape(FOUNDER_MESSAGE)}</p><div class="lp-founder-by"><span class="lp-av c0">{html.escape(ini)}</span>'
-            f'<div><b>{html.escape(FOUNDER_NAME)}</b><small>{html.escape(FOUNDER_TITLE)}</small></div>'
+            + "".join(f'<p>{html.escape(par.strip())}</p>' for par in _f_msg.split("\n\n") if par.strip())
+            + f'<div class="lp-founder-by"><span class="lp-av c0">{html.escape(ini)}</span>'
+            f'<div><b>{html.escape(_f_name)}</b><small>{html.escape(_f_title)}</small></div>'
             f'<img src="{MASCOT_DATA_URI}" alt=""/></div></div></div>',
             unsafe_allow_html=True,
         )
