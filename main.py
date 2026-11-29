@@ -10436,16 +10436,42 @@ def render_landing() -> None:
             f'<div class="lp-founder-by"><span class="lp-av c{(i + 1) % 4}">{badge}</span><div>{name_html}</div></div>')
     if slides:
         n = len(slides)
-        per = 9  # her mesaj ekranda kaç saniye kalsın
         if n > 1:
-            # Saf CSS ile döngü: her slayt kendi diliminde görünür, sonra yumuşakça kaybolur
-            show = 100 / n
-            fade = min(4.0, show * 0.15)
-            anim_css = (f"@keyframes lpRot{n} {{ 0% {{ opacity: 0; visibility: visible; }} {fade:.2f}% {{ opacity: 1; }} "
-                        f"{show - fade:.2f}% {{ opacity: 1; }} {show:.2f}% {{ opacity: 0; visibility: hidden; }} 100% {{ opacity: 0; visibility: hidden; }} }}"
-                        + "".join(f".lp-rot .s{i} {{ animation: lpRot{n} {n * per}s linear {i * per}s infinite; }}" for i in range(n))
-                        + "".join(f".lp-rot .d{i} {{ animation: lpDot{n} {n * per}s linear {i * per}s infinite; }}" for i in range(n))
-                        + f"@keyframes lpDot{n} {{ 0%, {show:.2f}% {{ background: #1D4ED8; width: 22px; }} {show + 0.01:.2f}%, 100% {{ background: #CBD5E1; width: 8px; }} }}")
+            # Her mesaj, okunması için gereken süre kadar ekranda kalır:
+            # 5 sn + kelime başına 0,4 sn (en az 9, en çok 24 sn). Fareyle üstüne gelince ya da dokununca durur.
+            def _read_secs(slide_html: str) -> float:
+                words = len(re.sub(r"<[^>]+>", " ", slide_html).split())
+                return max(9.0, min(24.0, 5.0 + 0.4 * words))
+
+            durs = [_read_secs(sl) for sl in slides]
+            total = sum(durs)
+            fade_s = 0.8  # geçiş süresi (sn)
+            anim_parts: List[str] = []
+            t0 = 0.0
+            for k, d in enumerate(durs):
+                a, b = 100 * t0 / total, 100 * (t0 + d) / total
+                fi = 100 * fade_s / total
+                # 0'dan önceki ve sonraki zamanlar gizli; kendi diliminde görünür
+                frames = []
+                if a > 0:
+                    frames.append(f"0%, {a:.3f}% {{ opacity: 0; visibility: hidden; }}")
+                frames.append(f"{a + 0.001:.3f}% {{ opacity: 0; visibility: visible; }}")
+                frames.append(f"{a + fi:.3f}%, {b - fi:.3f}% {{ opacity: 1; visibility: visible; }}")
+                frames.append(f"{b:.3f}% {{ opacity: 0; visibility: hidden; }}")
+                if b < 100:
+                    frames.append(f"100% {{ opacity: 0; visibility: hidden; }}")
+                anim_parts.append(f"@keyframes lpRotS{k} {{ {' '.join(frames)} }}")
+                anim_parts.append(f".lp-rot .s{k} {{ animation: lpRotS{k} {total:.2f}s linear infinite; }}")
+                dot = [f"0% {{ background: #CBD5E1; width: 8px; }}"] if a > 0 else []
+                dot.append(f"{a + 0.001:.3f}%, {b:.3f}% {{ background: #1D4ED8; width: 22px; }}")
+                if b < 100:
+                    dot.append(f"{b + 0.001:.3f}%, 100% {{ background: #CBD5E1; width: 8px; }}")
+                anim_parts.append(f"@keyframes lpDotS{k} {{ {' '.join(dot)} }}")
+                anim_parts.append(f".lp-rot .d{k} {{ animation: lpDotS{k} {total:.2f}s step-end infinite; }}")
+                t0 += d
+            anim_parts.append(".lp-rot:hover .lp-slide, .lp-rot:hover .lp-dots i, .lp-rot:active .lp-slide, "
+                              ".lp-rot:active .lp-dots i { animation-play-state: paused !important; }")
+            anim_css = "".join(anim_parts)
             body = "".join(f'<div class="lp-slide s{i}">{sl}</div>' for i, sl in enumerate(slides))
             dots = '<div class="lp-dots">' + "".join(f'<i class="d{i}"></i>' for i in range(n)) + "</div>"
             st.markdown(f"<style>{anim_css}</style>", unsafe_allow_html=True)
