@@ -3345,7 +3345,7 @@ FOUNDER_MESSAGE = (
     "hiçbir anne baba çocuğunun zorlandığını sınav sonucunda öğrenmesin istedik.\n\n"
     "Gecemizi gündüzümüze kattık, öğretmenlerimize ve öğrencilerimize ulaştık. Yapay zekâ yükü taşıyor; "
     "ama çocuğunuzu tanıyan, ona inanan ve son sözü söyleyen her zaman bir öğretmen.\n\n"
-    "Her büyük hayal bir kurşun kalemle yazılmaya başlar. Çocuğunuzun hikâyesini birlikte yazalım."
+    "Her büyük hayal bir ''kurşun kalem''le yazılmaya başlar. Çocuğunuzun hikâyesini birlikte yazalım."
 )
 # Veli / öğretmen yorumları: yalnızca GERÇEK ve izni alınmış yorumlar yazılır; boşken bölüm hiç görünmez.
 # örn. [{"metin": "Kızımın hangi konuda zorlandığını ilk kez net gördüm.", "kisi": "Ayşe H.", "rol": "8. sınıf velisi"}]
