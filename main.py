@@ -8669,6 +8669,16 @@ LANDING_CSS = """
   .lp-week > div { display: grid; grid-template-columns: 54px 1fr; column-gap: 0.8rem; padding: 0.8rem 0.9rem 0.8rem 0; border: 0; background: transparent; box-shadow: none; }
   .lp-week > div { margin-top: 0 !important; } .lp-week i { grid-row: 1 / 3; margin: 0 !important; } .lp-week b { text-align: left; } .lp-week-sum { box-shadow: 5px 5px 0 #FACC15; }
 }
+
+/* Fiyat tablosu: paketler tıklanabilir */
+.lp-tiers a.lp-tier-link { color: inherit !important; text-decoration: none !important; display: block; }
+.lp-tiers a.lp-tier-link:hover b { color: #1D4ED8; text-decoration: underline; }
+.lp-tiers tr:hover td { background: #F8FAFF; }
+.lp-tiers td.go { white-space: nowrap; text-align: right; vertical-align: middle; }
+.lp-tier-btn { display: inline-block; background: #1D4ED8; color: #FFFFFF !important; text-decoration: none !important; font-weight: 700;
+    font-size: 0.82rem; border-radius: 999px; padding: 0.35rem 0.85rem; transition: transform .15s ease, background .15s ease; }
+.lp-tier-btn:hover { background: #1E40AF; transform: translateY(-1px); }
+@media (max-width: 640px) { .lp-tiers td:nth-child(2), .lp-tiers th:nth-child(2) { display: none; } .lp-tier-btn { padding: 0.3rem 0.6rem; } }
 """
 
 UI_THEME_CSS_LANDING = """
@@ -10345,20 +10355,26 @@ def render_landing() -> None:
     _tl, tier_mid, _tr = st.columns([0.6, 4, 0.6])
     with tier_mid:
         with st.expander("Öğrenci ve veli paketlerinin tüm fiyatları", icon=":material/sell:"):
+            # Her paket tıklanabilir: ?paket=<id> ile sayfa yenilenir, kayıt/giriş penceresi açılır,
+            # girişten sonra paket çantaya eklenip ödeme sayfasına gidilir.
             tier_rows = "".join(
-                f'<tr><td><b>{html.escape(t["name"])}</b><br><small>{html.escape(t.get("desc", ""))}</small></td>'
+                f'<tr><td><a class="lp-tier-link" href="?paket={html.escape(t["id"])}" target="_self">'
+                f'<b>{html.escape(t["name"])}</b><br><small>{html.escape(t.get("desc", ""))}</small></a></td>'
                 f'<td>{html.escape(t.get("segment", ""))}</td>'
-                f'<td class="p">{_tl_para(t["monthly_price"])} ₺ / ay</td></tr>'
+                f'<td class="p">{_tl_para(t["monthly_price"])} ₺ / ay</td>'
+                f'<td class="go"><a class="lp-tier-btn" href="?paket={html.escape(t["id"])}" target="_self">Seç →</a></td></tr>'
                 for t in student_tiers
             )
             pack_rows = "".join(
-                f'<tr><td><b>Öğretmene Sor · {html.escape(pk["name"])}</b><br><small>{html.escape(pk.get("note", ""))}; '
-                f'bir kez alınır, abonelik değildir</small></td><td>Kredi</td>'
-                f'<td class="p">{_tl_para(pk["price"])} ₺</td></tr>'
+                f'<tr><td><a class="lp-tier-link" href="?paket={html.escape(pk["id"])}" target="_self">'
+                f'<b>Öğretmene Sor · {html.escape(pk["name"])}</b><br><small>{html.escape(pk.get("note", ""))}; '
+                f'bir kez alınır, abonelik değildir</small></a></td><td>Kredi</td>'
+                f'<td class="p">{_tl_para(pk["price"])} ₺</td>'
+                f'<td class="go"><a class="lp-tier-btn" href="?paket={html.escape(pk["id"])}" target="_self">Seç →</a></td></tr>'
                 for pk in HELP_PACKS
             )
             st.markdown(
-                f'<div class="lp"><table class="lp-tiers"><tr><th>Paket</th><th>Tür</th><th>Fiyat (KDV dahil)</th></tr>'
+                f'<div class="lp"><table class="lp-tiers"><tr><th>Paket</th><th>Tür</th><th>Fiyat (KDV dahil)</th><th></th></tr>'
                 f"{tier_rows}{pack_rows}</table></div>",
                 unsafe_allow_html=True,
             )
@@ -10573,6 +10589,23 @@ if not current_user():
         if _auto_user and not str(_auto_user["email"]).endswith(db.DELETED_EMAIL_DOMAIN):
             st.session_state["user"] = _auto_user
             st.rerun()
+# Fiyat tablosundan paket seçimi: ?paket=<id>
+if st.query_params.get("paket"):
+    _pk_id = str(st.query_params.get("paket"))[:40]
+    try:
+        del st.query_params["paket"]
+    except Exception:
+        pass
+    _pk_tier = next((t for t in SUBSCRIPTION_TIERS if t["id"] == _pk_id), None)
+    _pk_help = next((pk for pk in HELP_PACKS if pk["id"] == _pk_id), None)
+    if _pk_tier or _pk_help:
+        st.session_state["_pending_pkg"] = _pk_id
+        if not current_user():
+            _is_parent = bool(_pk_tier and _pk_tier.get("segment") in ("Veli", "Aile"))
+            st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli" if _is_parent else "ogrenci"]
+            st.session_state["post_login_title"] = "Seçtiğiniz paket"
+            st.session_state["lp_auth_mode"] = "register"
+
 # iyzico dönüşü: ödeme bitince ziyaretçi ?odeme=<token> ile siteye döner (Supabase'deki iyzico-callback fonksiyonu yönlendirir)
 if st.query_params.get("odeme"):
     st.session_state["_pay_return"] = str(st.query_params.get("odeme"))[:200]
@@ -10677,6 +10710,20 @@ if _intent:
     _target = next((pg for pg in _intent if pg in ALLOWED_PAGES), None)
     if _target:
         st.session_state.active_page = _target
+_pending_pkg = st.session_state.pop("_pending_pkg", None)
+if _pending_pkg:
+    _pt = next((t for t in SUBSCRIPTION_TIERS if t["id"] == _pending_pkg), None)
+    _ph = next((pk for pk in HELP_PACKS if pk["id"] == _pending_pkg), None)
+    if _pt and "Paketler & Abonelik Vitrini" in ALLOWED_PAGES:
+        cb_add_tier_to_bag(_pt["id"])
+        st.session_state.active_page = "Paketler & Abonelik Vitrini"
+        st.toast(f"{_pt['name']} çantanıza eklendi. Aşağıdan ödemeye geçebilirsiniz.", icon="🎒")
+    elif _ph and "Öğretmene Sor" in ALLOWED_PAGES:
+        st.session_state["help_pack_sel"] = _ph["id"]
+        st.session_state.active_page = "Öğretmene Sor"
+        st.toast(f"Öğretmene Sor · {_ph['name']} seçildi.", icon="✅")
+    elif _ph or _pt:
+        st.toast("Bu paket öğrenci ve veli hesapları içindir.", icon="ℹ️")
 if "active_page" not in st.session_state or st.session_state.active_page not in ALLOWED_PAGES:
     st.session_state.active_page = "Ana Sayfa"
 
