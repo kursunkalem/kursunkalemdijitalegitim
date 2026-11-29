@@ -797,6 +797,75 @@ def user_badges(user_id: int) -> Dict[str, str]:
     return {r["code"]: r["earned_at"] for r in _q("SELECT code, earned_at FROM badges WHERE user_id = ?", (user_id,))}
 
 
+def _month_bounds(year: int, month: int) -> Tuple[date, date]:
+    start = date(year, month, 1)
+    nxt = date(year + (month == 12), (month % 12) + 1, 1)
+    return start, nxt - timedelta(days=1)
+
+
+def _month_activity(user_id: int, start: date, end: date) -> Dict[str, Any]:
+    rows = _q("SELECT day, solved, correct, wrong, blank FROM activity_days WHERE user_id = ? AND day >= ? AND day <= ? ORDER BY day",
+              (user_id, start.isoformat(), end.isoformat()))
+    solved = sum(int(r["solved"] or 0) for r in rows)
+    correct = sum(int(r["correct"] or 0) for r in rows)
+    wrong = sum(int(r["wrong"] or 0) for r in rows)
+    blank = sum(int(r["blank"] or 0) for r in rows)
+    active = sorted({str(r["day"])[:10] for r in rows if int(r["solved"] or 0) > 0})
+    best = run = 0
+    prev: Optional[date] = None
+    for d in active:
+        cur = date.fromisoformat(d)
+        run = run + 1 if prev and (cur - prev).days == 1 else 1
+        best = max(best, run)
+        prev = cur
+    graded = correct + wrong
+    return {"rows": rows, "solved": solved, "correct": correct, "wrong": wrong, "blank": blank,
+            "accuracy": round(100.0 * correct / graded, 1) if graded else 0.0, "active_days": len(active),
+            "active_set": set(active), "best_streak": best}
+
+
+def success_report_data(user_id: int, year: int, month: int) -> Dict[str, Any]:
+    """Öğrencinin aylık başarı raporu için gerçek verileri toplar (uydurma ya da tahmini değer içermez)."""
+    start, end = _month_bounds(year, month)
+    p_start, p_end = _month_bounds(year - (month == 1), 12 if month == 1 else month - 1)
+    user = _q("SELECT id, name, grade, role FROM users WHERE id = ?", (user_id,), one=True) or {}
+    cur = _month_activity(user_id, start, end)
+    prev = _month_activity(user_id, p_start, p_end)
+    lo, hi = start.isoformat(), end.isoformat() + "T23:59:59"
+    levels = _q("SELECT branch, outcome, level, accuracy, n, updated_at FROM topic_levels WHERE user_id = ? ORDER BY branch, outcome",
+                (user_id,))
+    hist = _q("SELECT branch, outcome, level, accuracy, at FROM level_history WHERE user_id = ? AND at >= ? AND at <= ? ORDER BY at",
+              (user_id, lo, hi))
+    before = _q("SELECT branch, outcome, level, at FROM level_history WHERE user_id = ? AND at < ? ORDER BY at", (user_id, lo))
+    last_before = {(h["branch"], h["outcome"]): h["level"] for h in before}
+    first_in, last_in = {}, {}
+    for h in hist:
+        k = (h["branch"], h["outcome"])
+        first_in.setdefault(k, h["level"])
+        last_in[k] = (h["level"], h["accuracy"])
+    rank = {"temel": 0, "orta": 1, "ileri": 2}
+    changes = []
+    for k, (lvl, acc) in last_in.items():
+        frm = last_before.get(k)
+        if frm is None and first_in.get(k) != lvl:
+            frm = first_in.get(k)
+        changes.append({"branch": k[0], "outcome": k[1], "from": frm, "to": lvl, "accuracy": acc,
+                        "dir": (rank.get(lvl, 0) - rank.get(frm, 0)) if frm else 0, "new": frm is None})
+    subs = _q("SELECT a.title, a.branch, s.correct, s.wrong, s.blank, s.net, s.accuracy, s.submitted_at FROM submissions s "
+              "JOIN assignments a ON a.id = s.assignment_id WHERE s.user_id = ? AND s.submitted_at >= ? AND s.submitted_at <= ? "
+              "ORDER BY s.submitted_at", (user_id, lo, hi))
+    exams = _q("SELECT source, correct, wrong, blank, accuracy, created_at FROM exam_results WHERE user_id = ? AND created_at >= ? "
+               "AND created_at <= ? ORDER BY created_at", (user_id, lo, hi))
+    badges = _q("SELECT code, earned_at FROM badges WHERE user_id = ? AND earned_at >= ? AND earned_at <= ? ORDER BY earned_at",
+                (user_id, lo, hi))
+    weeks = sorted({week_key(start + timedelta(days=i)) for i in range((end - start).days + 1)})
+    marks = ",".join("?" for _ in weeks)
+    notes = _q(f"SELECT n.week, n.note, u.name AS coach_name FROM coach_notes n JOIN users u ON u.id = n.coach_id "
+               f"WHERE n.student_id = ? AND n.week IN ({marks}) ORDER BY n.week", (user_id, *weeks))
+    return {"user": user, "start": start, "end": end, "cur": cur, "prev": prev, "levels": levels, "changes": changes,
+            "subs": subs, "exams": exams, "badges": badges, "notes": notes}
+
+
 def weekly_stats(user_id: int, today: Optional[date] = None) -> Dict[str, Any]:
     today = today or date.today()
     since = today - timedelta(days=6)
@@ -2307,6 +2376,7 @@ db = SimpleNamespace(
     coach_notes_for_student=coach_notes_for_student,
     coach_overview=coach_overview,
     coach_of_week=coach_of_week,
+    success_report_data=success_report_data,
     LEAD_WHO=LEAD_WHO,
     save_lead=save_lead,
     normalize_tr_phone=normalize_tr_phone,
@@ -6929,6 +6999,230 @@ def render_iyzico_simulator(
     st.markdown("</div>", unsafe_allow_html=True)
 
 
+TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def _delta_html(now: float, before: float, unit: str = "", pts: bool = False) -> str:
+    if not before:
+        return '<em class="flat">geçen ay veri yok</em>'
+    diff = now - before
+    if abs(diff) < 0.05:
+        return '<em class="flat">geçen ayla aynı</em>'
+    sign = "▲" if diff > 0 else "▼"
+    val = f"{abs(diff):.1f} puan" if pts else f"{abs(diff):.0f}{unit}"
+    return f'<em class="{"up" if diff > 0 else "down"}">{sign} {val} geçen aya göre</em>'
+
+
+def _report_calendar(d: Dict[str, Any]) -> str:
+    start, end = d["start"], d["end"]
+    by_day = {str(r["day"])[:10]: int(r["solved"] or 0) for r in d["cur"]["rows"]}
+    cells = ['<span class="h">Pt</span><span class="h">Sa</span><span class="h">Ça</span><span class="h">Pe</span>'
+             '<span class="h">Cu</span><span class="h">Ct</span><span class="h">Pz</span>']
+    cells += ['<span class="e"></span>'] * start.weekday()
+    for i in range((end - start).days + 1):
+        dd = start + timedelta(days=i)
+        n = by_day.get(dd.isoformat(), 0)
+        lvl = 0 if n <= 0 else 1 if n < 10 else 2 if n < 25 else 3
+        cells.append(f'<span class="c l{lvl}" title="{dd.day} {TR_MONTHS[dd.month - 1]}: {n} soru">{dd.day}</span>')
+    return f'<div class="cal">{"".join(cells)}</div>'
+
+
+def _report_weeks_svg(d: Dict[str, Any]) -> str:
+    start, end = d["start"], d["end"]
+    weeks: Dict[str, int] = {}
+    labels: Dict[str, str] = {}
+    by_day = {str(r["day"])[:10]: int(r["solved"] or 0) for r in d["cur"]["rows"]}
+    for i in range((end - start).days + 1):
+        dd = start + timedelta(days=i)
+        k = db.week_key(dd)
+        weeks[k] = weeks.get(k, 0) + by_day.get(dd.isoformat(), 0)
+        labels.setdefault(k, f"{dd.day} {TR_MONTHS[dd.month - 1][:3]}")
+    keys = list(weeks)
+    mx = max(weeks.values()) if weeks and max(weeks.values()) > 0 else 1
+    w, h, gap = 300, 120, 14
+    bw = (w - gap * (len(keys) + 1)) / max(len(keys), 1)
+    bars = []
+    for i, k in enumerate(keys):
+        v = weeks[k]
+        bh = 0 if v <= 0 else max(4, (h - 34) * v / mx)
+        x = gap + i * (bw + gap)
+        y = h - 20 - bh
+        bars.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="5" fill="#1D4ED8"/>'
+                    f'<text x="{x + bw / 2:.1f}" y="{max(y - 4, 10):.1f}" text-anchor="middle" font-size="10" fill="#0F172A" font-weight="700">{v}</text>'
+                    f'<text x="{x + bw / 2:.1f}" y="{h - 5}" text-anchor="middle" font-size="9" fill="#64748B">{labels[k]}</text>')
+    return (f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="Haftalara göre çözülen soru">'
+            f'<line x1="0" y1="{h - 20}" x2="{w}" y2="{h - 20}" stroke="#E2E8F0"/>{"".join(bars)}</svg>')
+
+
+def _report_summary(d: Dict[str, Any]) -> List[str]:
+    cur, prev = d["cur"], d["prev"]
+    first = (d["user"].get("name") or "Öğrenci").split()[0]
+    out: List[str] = []
+    if cur["active_days"] == 0:
+        return [f"{first} bu ay henüz platformda çalışma kaydı oluşturmadı. Kısa ve düzenli çalışmalar "
+                "(günde 15–20 dakika) en hızlı ilerlemeyi sağlar."]
+    if prev["active_days"]:
+        if cur["active_days"] > prev["active_days"]:
+            out.append(f"{first} bu ay {cur['active_days']} gün çalıştı; geçen aydan {cur['active_days'] - prev['active_days']} gün fazla. Düzeni güçleniyor.")
+        elif cur["active_days"] < prev["active_days"]:
+            out.append(f"{first} bu ay {cur['active_days']} gün çalıştı; geçen aya göre {prev['active_days'] - cur['active_days']} gün az. "
+                       "Haftada en az 4 gün hedeflemek iyi olur.")
+        else:
+            out.append(f"{first} bu ay da geçen ay gibi {cur['active_days']} gün çalıştı.")
+    else:
+        out.append(f"{first} bu ay {cur['active_days']} gün çalıştı ve {cur['solved']} soru çözdü.")
+    if cur["best_streak"] >= 3:
+        out.append(f"En uzun serisi üst üste {cur['best_streak']} gün oldu.")
+    if prev["accuracy"] and cur["correct"] + cur["wrong"]:
+        diff = cur["accuracy"] - prev["accuracy"]
+        if diff >= 3:
+            out.append(f"Doğruluk oranı %{prev['accuracy']:.0f}'den %{cur['accuracy']:.0f}'e yükseldi.")
+        elif diff <= -3:
+            out.append(f"Doğruluk oranı %{prev['accuracy']:.0f}'den %{cur['accuracy']:.0f}'e indi; yanlışların tekrar edilmesi faydalı olur.")
+    ups = [c for c in d["changes"] if c["dir"] > 0]
+    if ups:
+        u = ups[0]
+        out.append(f"“{u['outcome'][:70]}” konusunda {LEVEL_LABELS.get(u['from'], '')} seviyeden {LEVEL_LABELS.get(u['to'], '')} seviyeye çıktı.")
+    weak = sorted([l for l in d["levels"] if l["level"] == "temel"], key=lambda l: float(l["accuracy"]))
+    if weak:
+        out.append(f"Önümüzdeki ay odaklanılacak konu: “{weak[0]['outcome'][:70]}” ({weak[0]['branch']}).")
+    return out
+
+
+SUCCESS_REPORT_CSS = """
+*{box-sizing:border-box} body{margin:0;background:#EEF2F7;font-family:'Inter','Segoe UI',Arial,sans-serif;color:#0F172A}
+.page{max-width:820px;margin:18px auto;background:#fff;border-radius:18px;padding:30px 34px;box-shadow:0 20px 40px -30px rgba(15,23,42,.5)}
+.top{display:flex;align-items:center;gap:14px;border-bottom:3px solid #FACC15;padding-bottom:14px}
+.top img{width:52px;height:52px} .top h1{margin:0;font-size:22px} .top small{color:#64748B;display:block;margin-top:2px}
+.top .who{margin-left:auto;text-align:right} .top .who b{display:block;font-size:17px} .top .who span{color:#64748B;font-size:13px}
+h2{font-size:15px;margin:24px 0 10px;color:#1D4ED8;text-transform:uppercase;letter-spacing:.05em}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:18px}
+.kpi{border:1px solid #E2E8F0;border-radius:14px;padding:12px;text-align:center}
+.kpi b{display:block;font-size:24px} .kpi span{display:block;font-size:12px;color:#475569}
+.kpi em{display:block;font-style:normal;font-size:11px;margin-top:4px} em.up{color:#16A34A} em.down{color:#DC2626} em.flat{color:#94A3B8}
+.k1{background:#FEF9C3}.k2{background:#DBEAFE}.k3{background:#DCFCE7}.k4{background:#FCE7F3}
+.sum{background:linear-gradient(135deg,#FFFBEB,#EFF6FF);border:1px solid #FDE68A;border-radius:14px;padding:14px 16px}
+.sum p{margin:0 0 6px;line-height:1.55;font-size:14px} .sum p:last-child{margin:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal span{text-align:center;font-size:11px;border-radius:6px;padding:6px 0}
+.cal .h{color:#64748B;font-weight:700} .cal .c{color:#0F172A}
+.l0{background:#F1F5F9;color:#94A3B8!important} .l1{background:#BFDBFE} .l2{background:#60A5FA} .l3{background:#1D4ED8;color:#fff!important}
+.legend{font-size:11px;color:#64748B;margin-top:6px}
+table{width:100%;border-collapse:collapse;font-size:13px} th{text-align:left;color:#64748B;font-weight:600;border-bottom:1px solid #E2E8F0;padding:6px}
+td{padding:6px;border-bottom:1px solid #F1F5F9;vertical-align:top}
+.lv{display:inline-block;border-radius:999px;padding:1px 9px;font-size:11px;font-weight:700;color:#fff}
+.lv-temel{background:#F97316}.lv-orta{background:#2563EB}.lv-ileri{background:#16A34A}
+.chips{display:flex;flex-wrap:wrap;gap:8px} .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid #E2E8F0;border-radius:999px;padding:4px 10px 4px 4px;font-size:12px;font-weight:600}
+.note{border-left:4px solid #FACC15;background:#FFFBEB;border-radius:8px;padding:8px 12px;margin-bottom:8px;font-size:13px}
+.note small{color:#92400E;display:block;font-weight:700;margin-bottom:2px}
+.empty{color:#94A3B8;font-size:13px;margin:0}
+.foot{margin-top:22px;border-top:1px dashed #CBD5E1;padding-top:10px;font-size:11px;color:#94A3B8;display:flex;justify-content:space-between;gap:10px}
+.printbtn{position:fixed;right:18px;bottom:18px;background:#1D4ED8;color:#fff;border:0;border-radius:999px;padding:10px 18px;font-weight:700;cursor:pointer;box-shadow:0 10px 20px -10px #1D4ED8}
+@media (max-width:640px){.page{padding:18px;margin:0;border-radius:0}.kpis{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}.top{flex-wrap:wrap}.top .who{margin-left:0;text-align:left;width:100%}}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;border-radius:0;padding:10mm 12mm}.printbtn{display:none}
+ .kpi,.sum,.note,.cal span,.lv{-webkit-print-color-adjust:exact;print-color-adjust:exact} @page{size:A4;margin:8mm}}
+"""
+
+
+def success_report_html(d: Dict[str, Any], for_print: bool = True) -> str:
+    u, cur, prev = d["user"], d["cur"], d["prev"]
+    month_name = f"{TR_MONTHS[d['start'].month - 1]} {d['start'].year}"
+    days_in = (d["end"] - d["start"]).days + 1
+    esc = html.escape
+    kpis = (
+        f'<div class="kpi k1"><b>{cur["active_days"]}<small style="font-size:13px;color:#64748B"> / {days_in}</small></b><span>Çalıştığı Gün</span>'
+        f'{_delta_html(cur["active_days"], prev["active_days"], " gün")}</div>'
+        f'<div class="kpi k2"><b>{cur["solved"]}</b><span>Çözülen Soru</span>{_delta_html(cur["solved"], prev["solved"], " soru")}</div>'
+        f'<div class="kpi k3"><b>%{cur["accuracy"]:.0f}</b><span>Doğruluk</span>{_delta_html(cur["accuracy"], prev["accuracy"], pts=True)}</div>'
+        f'<div class="kpi k4"><b>{cur["best_streak"]}</b><span>En Uzun Seri (gün)</span><em class="flat">üst üste çalışma</em></div>'
+    )
+    summary = "".join(f"<p>{esc(x)}</p>" for x in _report_summary(d))
+    lv = d["levels"]
+    if lv:
+        strong = sorted([l for l in lv if l["level"] == "ileri"], key=lambda l: -float(l["accuracy"]))[:5]
+        weak = sorted([l for l in lv if l["level"] == "temel"], key=lambda l: float(l["accuracy"]))[:5]
+        mid = sorted([l for l in lv if l["level"] == "orta"], key=lambda l: -float(l["accuracy"]))[:5]
+        def rows(items: List[Dict[str, Any]]) -> str:
+            return "".join(f'<tr><td>{esc(str(l["branch"]))}</td><td>{esc(str(l["outcome"])[:90])}</td>'
+                           f'<td><span class="lv lv-{l["level"]}">{LEVEL_LABELS.get(l["level"], "")}</span></td><td>%{float(l["accuracy"]):.0f}</td></tr>'
+                           for l in items)
+        level_html = ('<table><tr><th>Ders</th><th>Konu (kazanım)</th><th>Seviye</th><th>Doğruluk</th></tr>'
+                      + rows(strong) + rows(mid) + rows(weak) + "</table>"
+                      + f'<p class="legend">Toplam {len(lv)} konuda seviye belirlendi: {sum(1 for l in lv if l["level"] == "ileri")} İleri · '
+                      f'{sum(1 for l in lv if l["level"] == "orta")} Orta · {sum(1 for l in lv if l["level"] == "temel")} Temel. '
+                      "Tabloda her seviyeden en fazla 5 konu gösterilir.</p>")
+    else:
+        level_html = '<p class="empty">Henüz konu seviyesi belirlenmedi. Seviye testleri ve ödevler çözüldükçe burada görünür.</p>'
+    ch = [c for c in d["changes"] if not c["new"] and c["dir"] != 0]
+    change_html = "".join(
+        f'<tr><td>{esc(str(c["outcome"])[:80])}</td><td><span class="lv lv-{c["from"]}">{LEVEL_LABELS.get(c["from"], "")}</span> → '
+        f'<span class="lv lv-{c["to"]}">{LEVEL_LABELS.get(c["to"], "")}</span></td><td>{"🎉 Yükseldi" if c["dir"] > 0 else "Tekrar gerekli"}</td></tr>'
+        for c in sorted(ch, key=lambda c: -c["dir"]))
+    change_html = (f'<table><tr><th>Konu</th><th>Değişim</th><th></th></tr>{change_html}</table>' if change_html
+                   else '<p class="empty">Bu ay seviye değişimi olmadı.</p>')
+    if d["subs"]:
+        subs_html = ('<table><tr><th>Ödev</th><th>Tarih</th><th>D / Y / B</th><th>Doğruluk</th></tr>' + "".join(
+            f'<tr><td>{esc(str(x["title"])[:60])}</td><td>{str(x["submitted_at"])[8:10]}.{str(x["submitted_at"])[5:7]}</td>'
+            f'<td>{x["correct"]} / {x["wrong"]} / {x["blank"]}</td><td>%{float(x["accuracy"]):.0f}</td></tr>' for x in d["subs"]) + "</table>")
+    else:
+        subs_html = '<p class="empty">Bu ay teslim edilen ödev yok.</p>'
+    if d["exams"]:
+        avg = sum(float(x["accuracy"]) for x in d["exams"]) / len(d["exams"])
+        exams_html = f'<p style="margin:0;font-size:14px">Bu ay <b>{len(d["exams"])}</b> deneme ve test çözüldü, ortalama doğruluk <b>%{avg:.0f}</b>.</p>'
+    else:
+        exams_html = '<p class="empty">Bu ay deneme çözülmedi.</p>'
+    if d["badges"]:
+        badge_html = '<div class="chips">' + "".join(
+            f'<span class="chip">{gamify.badge_icon(b["code"], gamify.BADGES.get(b["code"], ("", "", "#1D4ED8"))[2], 24)}'
+            f'{esc(gamify.BADGES.get(b["code"], (b["code"], "", ""))[0])}</span>' for b in d["badges"]) + "</div>"
+    else:
+        badge_html = '<p class="empty">Bu ay yeni rozet kazanılmadı.</p>'
+    notes_html = "".join(f'<div class="note"><small>{esc(week_label(n["week"]))} · {esc(n["coach_name"])}</small>{esc(n["note"])}</div>'
+                         for n in d["notes"]) or '<p class="empty">Bu ay koç notu yok.</p>'
+    printbtn = '<button class="printbtn" onclick="window.print()">🖨️ Yazdır / PDF Kaydet</button>' if for_print else ""
+    return f"""<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{esc(u.get('name') or 'Öğrenci')} · {month_name} Başarı Raporu</title><style>{SUCCESS_REPORT_CSS}</style></head><body><div class="page">
+<div class="top"><img src="{LOGO_DATA_URI}" alt=""/><div><h1>Aylık Başarı Raporu</h1><small>{month_name} · Kurşun Kalem Dijital Okul</small></div>
+<div class="who"><b>{esc(u.get('name') or '')}</b><span>{esc(u.get('grade') or '')}</span></div></div>
+<div class="kpis">{kpis}</div>
+<h2>Bu Ayın Özeti</h2><div class="sum">{summary}</div>
+<div class="two"><div><h2>Çalışma Takvimi</h2>{_report_calendar(d)}
+<p class="legend">Renk koyulaştıkça o gün daha çok soru çözüldü (1–9 · 10–24 · 25+).</p></div>
+<div><h2>Haftalara Göre Soru</h2>{_report_weeks_svg(d)}</div></div>
+<h2>Konu Seviyeleri</h2>{level_html}
+<h2>Bu Ay Seviyesi Değişen Konular</h2>{change_html}
+<h2>Ödevler</h2>{subs_html}
+<h2>Denemeler</h2>{exams_html}
+<h2>Kazanılan Rozetler</h2>{badge_html}
+<h2>Koç Öğretmen Notları</h2>{notes_html}
+<div class="foot"><span>Bu rapor, öğrencinin {month_name} ayındaki platform verilerinden otomatik oluşturulmuştur.</span>
+<span>Oluşturulma: {datetime.now().strftime('%d.%m.%Y %H:%M')}</span></div></div>{printbtn}</body></html>"""
+
+
+def render_success_report(student_id: int, key: str) -> None:
+    """Aylık başarı raporu: ay seç, önizle, indir (yazdırılabilir, PDF olarak kaydedilebilir)."""
+    today = date.today()
+    months = []
+    y, m = today.year, today.month
+    for _ in range(6):
+        months.append((y, m))
+        y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+    labels = {f"{TR_MONTHS[mm - 1]} {yy}" + (" (devam ediyor)" if (yy, mm) == (today.year, today.month) else ""): (yy, mm) for yy, mm in months}
+    c1, c2 = st.columns([1.2, 2], vertical_alignment="bottom")
+    with c1:
+        sel = st.selectbox("Ay", list(labels), key=f"sr_month_{key}")
+    yy, mm = labels[sel]
+    data = db.success_report_data(int(student_id), yy, mm)
+    doc = success_report_html(data)
+    fname_name = re.sub(r"[^A-Za-z0-9]+", "_", str(data["user"].get("name") or "ogrenci").translate(str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU"))).strip("_").lower() or "ogrenci"
+    with c2:
+        st.download_button("Raporu İndir (yazdırılabilir)", doc.encode("utf-8"), file_name=f"basari_raporu_{fname_name}_{yy}_{mm:02d}.html",
+                           mime="text/html", key=f"sr_dl_{key}_{yy}_{mm}", icon=":material/download:", width="stretch")
+    st.caption("İndirdiğiniz dosyayı açıp sağ alttaki “Yazdır / PDF Kaydet” düğmesiyle yazdırabilir ya da PDF olarak kaydedebilirsiniz.")
+    embed_html(success_report_html(data, for_print=False), height=1180)
+
+
 def render_student_xray_panel() -> None:
     st.markdown(
         """
@@ -6978,6 +7272,9 @@ def render_student_xray_panel() -> None:
         student_id = USER["id"]
         student_name = USER["name"]
         grade_hint = USER.get("grade") or ""
+
+    with st.expander("📄 Aylık Başarı Raporu", expanded=False):
+        render_success_report(student_id, f"xr_{student_id}")
 
     xr = db.student_xray(student_id, teacher_scope)
     prog = user_progress(student_id)
@@ -9825,7 +10122,7 @@ def render_landing() -> None:
         '<div class="d1"><i>Pzt</i><b>Ödev Gelir</b><p>Öğretmen “Üslü İfadeler” ödevini gönderir. Çocuğunuz akşam 20 dakikada çözer, '
         'serisini bir gün uzatır.</p></div>'
         '<div class="d2"><i>Çar</i><b>Zorlandığı Yer Görünür</b><p>Sistem negatif üslü sorularda takıldığını fark eder; '
-        'konu “Gelişiyor” seviyesine işaretlenir.</p></div>'
+        'konu “Temel” seviyeye işaretlenir.</p></div>'
         '<div class="d3"><i>Per</i><b>Konu Yeniden Anlatılır</b><p>Kalemle yazılan animasyonlu dersi izler. Takıldığı yerde '
         'Zeki Kurşun Kalem cevabı vermez, ipucu verir.</p></div>'
         '<div class="d4"><i>Cmt</i><b>Kısa Seviye Kontrolü</b><p>Birkaç soruluk kontrolle konudaki ilerlemesi ölçülür, '
@@ -12213,6 +12510,9 @@ elif current_page == "Veli Takip Paneli":
         f"{this_week['accuracy'] - last_week['accuracy']:+.1f} puan" if last_week["weekly_solved"] else None,
     )
     v4.metric("Çalıştığı gün", f"{this_week['active_days']} / 7")
+
+    with st.expander("📄 Aylık Başarı Raporu: ay ay gelişimi görün, indirin, yazdırın", expanded=False):
+        render_success_report(LIVE_STUDENT_ID, "veli")
 
     child_coach = db.active_coach_assignment(LIVE_STUDENT_ID)
     child_notes = db.coach_notes_for_student(LIVE_STUDENT_ID, 4)
