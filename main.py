@@ -3353,7 +3353,20 @@ FOUNDER_MESSAGE = (
 LANDING_TESTIMONIALS: List[Dict[str, str]] = []
 # "Öğretmenlerimiz anlatıyor": kendi öğretmenlerinizin GERÇEK cümleleri (izinleriyle). Kurucu kutusunda sırayla döner.
 # örn. [{"metin": "Gece yarısı soru hazırlamak yerine öğrencimle konuşmaya vakit ayırıyorum.", "kisi": "Ayşe Y.", "rol": "Matematik Öğretmeni"}]
-TEACHER_VOICES: List[Dict[str, str]] = []
+# İsim istemeyen öğretmenler için "kisi" boş bırakılır; kartta yalnızca "rol" görünür.
+# Yayımlanan her cümlenin öğretmen tarafından yazılı onaylandığı (WhatsApp mesajı) saklanmalıdır.
+TEACHER_VOICES: List[Dict[str, str]] = [
+    {"metin": "Eskiden akşamlarım soru hazırlamakla geçerdi. Şimdi taslağı yapay zekâ hazırlıyor, ben kontrol edip onaylıyorum. "
+              "Kalan vakti öğrencilerimle konuşmaya ayırıyorum.", "kisi": "", "rol": "Kurşun Kalem Öğretmeni"},
+    {"metin": "Hangi öğrencimin hangi konuda takıldığını artık sınav sonucunu beklemeden, aynı hafta görüyorum. "
+              "Müdahale etmek için geç kalmıyorum.", "kisi": "", "rol": "Kurşun Kalem Öğretmeni"},
+    {"metin": "Velilerle konuşurken elimde artık ‘çalışıyor, çalışmıyor’ gibi genel ifadeler değil, kazanım kazanım somut bilgi var. "
+              "Görüşmeler çok daha verimli geçiyor.", "kisi": "", "rol": "Kurşun Kalem Öğretmeni"},
+    {"metin": "Sınıfımda ‘anlamadım’ demekten çekinen öğrenciler vardı. Animasyonlu derslerle konuyu kendi hızlarında "
+              "tekrar edebiliyorlar, bu onlara cesaret veriyor.", "kisi": "", "rol": "Kurşun Kalem Öğretmeni"},
+    {"metin": "Sorularımın son sözü bende. Yapay zekâ hızlı, ama öğrencime giden her soruyu ben onaylıyorum. "
+              "Bu bana güven veriyor.", "kisi": "", "rol": "Kurşun Kalem Öğretmeni"},
+]
 # Taksit mesajı: iyzico anlaşmanızda taksit varsa yazın (örn. "Tüm paketlerde kredi kartına 6 taksit"); boşken görünmez.
 INSTALLMENT_NOTE = ""
 
@@ -10099,10 +10112,15 @@ def render_landing() -> None:
             f'<div><b>{html.escape(_f_name)}</b><small>{html.escape(_f_title)}</small></div>'
             f'<img src="{MASCOT_DATA_URI}" alt=""/></div>')
     for i, t in enumerate(_voices + _testis):
+        who = str(t.get("kisi", "") or "").strip()
+        role = str(t.get("rol", "") or "").strip()
+        is_teacher = i < len(_voices)
+        badge = html.escape(_initials(who)) if who else ("🍎" if is_teacher else "👪")
+        name_html = (f'<b>{html.escape(who)}</b><small>{html.escape(role)}</small>' if who
+                     else f'<b>{html.escape(role or ("Öğretmenimiz" if is_teacher else "Velimiz"))}</b>')
         slides.append(
             f'<p class="lp-testi-q">{html.escape(str(t.get("metin", "")).strip())}</p>'
-            f'<div class="lp-founder-by"><span class="lp-av c{(i + 1) % 4}">{html.escape(_initials(t.get("kisi", "")))}</span>'
-            f'<div><b>{html.escape(str(t.get("kisi", "")))}</b><small>{html.escape(str(t.get("rol", "")))}</small></div></div>')
+            f'<div class="lp-founder-by"><span class="lp-av c{(i + 1) % 4}">{badge}</span><div>{name_html}</div></div>')
     if slides:
         n = len(slides)
         per = 9  # her mesaj ekranda kaç saniye kalsın
