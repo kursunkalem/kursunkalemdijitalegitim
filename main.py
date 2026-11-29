@@ -3345,11 +3345,15 @@ FOUNDER_MESSAGE = (
     "hiçbir anne baba çocuğunun zorlandığını sınav sonucunda öğrenmesin istedik.\n\n"
     "Gecemizi gündüzümüze kattık, öğretmenlerimize ve öğrencilerimize ulaştık. Yapay zekâ yükü taşıyor; "
     "ama çocuğunuzu tanıyan, ona inanan ve son sözü söyleyen her zaman bir öğretmen.\n\n"
-    "Her büyük hayal bir ''kurşun kalem''le yazılmaya başlar. Çocuğunuzun hikâyesini birlikte yazalım."
+    "Her büyük hayal bir kurşun kalemle yazılmaya başlar. Çocuğunuzun hikâyesini birlikte yazalım."
 )
-# Veli / öğretmen yorumları: yalnızca GERÇEK ve izni alınmış yorumlar yazılır; boşken bölüm hiç görünmez.
+# Veli / öğretmen yorumları: yalnızca GERÇEK ve yazılı izni alınmış yorumlar yazılır. Eklenen her yorum,
+# kurucu mesajıyla aynı kutuda sırayla (9 saniyede bir) döner; liste boşken kutuda yalnızca kurucu mesajı durur.
 # örn. [{"metin": "Kızımın hangi konuda zorlandığını ilk kez net gördüm.", "kisi": "Ayşe H.", "rol": "8. sınıf velisi"}]
 LANDING_TESTIMONIALS: List[Dict[str, str]] = []
+# "Öğretmenlerimiz anlatıyor": kendi öğretmenlerinizin GERÇEK cümleleri (izinleriyle). Kurucu kutusunda sırayla döner.
+# örn. [{"metin": "Gece yarısı soru hazırlamak yerine öğrencimle konuşmaya vakit ayırıyorum.", "kisi": "Ayşe Y.", "rol": "Matematik Öğretmeni"}]
+TEACHER_VOICES: List[Dict[str, str]] = []
 # Taksit mesajı: iyzico anlaşmanızda taksit varsa yazın (örn. "Tüm paketlerde kredi kartına 6 taksit"); boşken görünmez.
 INSTALLMENT_NOTE = ""
 
@@ -8318,6 +8322,43 @@ LANDING_CSS = """
   .lp-cd b { font-size: 2.6rem; }
   .lp-tbadges { padding: 1.3rem 1rem; }
 }
+
+/* Kurucu + yorum döngüsü: slaytlar üst üste durur, kutu en uzun slayt kadar yer kaplar */
+.lp-stack { display: grid; }
+.lp-stack > .lp-slide { grid-area: 1 / 1; text-align: left; align-self: center; }
+.lp-rot .lp-slide:not(.solo) { opacity: 0; visibility: hidden; }
+.lp-testi-q { font-size: 1.28rem !important; font-weight: 600 !important; color: #0F172A !important; line-height: 1.6 !important; }
+.lp-dots { display: flex; justify-content: center; gap: 6px; margin-top: 0.6rem; }
+.lp-dots i { display: block; height: 8px; width: 8px; border-radius: 999px; background: #CBD5E1; }
+@media (prefers-reduced-motion: reduce) { .lp-rot .lp-slide:not(.solo) { animation: none !important; }
+  .lp-rot .lp-slide.s0 { opacity: 1; visibility: visible; } }
+
+/* Bir Velinin Haftası */
+.lp-week { position: relative; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0.9rem; margin-top: 1.8rem; text-align: left; }
+.lp-week::before { content: ""; position: absolute; left: 6%; right: 6%; top: 27px; height: 4px; border-radius: 4px;
+    background: linear-gradient(90deg, #FACC15, #F472B6, #1D4ED8, #16A34A, #EA580C); opacity: 0.55; z-index: 1; }
+.lp-week > div { position: relative; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 16px; padding: 0 1rem 1rem; margin-top: 0;
+    box-shadow: 0 14px 28px -24px rgba(15, 23, 42, 0.5); margin-top: 27px !important; }
+.lp-week i { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; width: 54px; height: 54px; margin: 0 auto 0.6rem;
+    margin-top: -27px !important; border-radius: 50%; font-style: normal; font-weight: 800; font-size: 0.92rem; color: #0F172A;
+    border: 4px solid #FFFFFF; box-shadow: 0 6px 14px -8px rgba(15, 23, 42, 0.6); }
+.lp-week .d1 i { background: #FDE68A; } .lp-week .d2 i { background: #FBCFE8; } .lp-week .d3 i { background: #BFDBFE; }
+.lp-week .d4 i { background: #BBF7D0; } .lp-week .d5 i { background: #FED7AA; }
+.lp-week b { display: block; color: #0F172A; font-size: 0.98rem; margin-bottom: 0.3rem; text-align: center; }
+.lp-week p { color: #475569; font-size: 0.86rem; line-height: 1.55; margin: 0; }
+.lp-week-sum { max-width: 560px; margin: 1.8rem auto 0; text-align: left; border-radius: 20px; padding: 1.1rem 1.3rem 0.9rem;
+    background: #FFFFFF; border: 2px solid #0F172A; box-shadow: 8px 8px 0 #FACC15; }
+.lp-week-sum-h { display: flex; align-items: center; gap: 0.7rem; padding-bottom: 0.6rem; border-bottom: 1px dashed #CBD5E1; margin-bottom: 0.6rem; }
+.lp-week-sum-h img { width: 40px; height: 46px; } .lp-week-sum-h b { display: block; color: #0F172A; } .lp-week-sum-h small { color: #64748B; }
+.lp-week-sum ul { list-style: none; padding: 0; margin: 0; } .lp-week-sum li { padding: 0.3rem 0; color: #1E293B; font-size: 0.93rem; }
+.lp-week-note { font-size: 0.75rem !important; color: #94A3B8 !important; margin: 0.5rem 0 0 !important; }
+@media (max-width: 900px) {
+  .lp-week { grid-template-columns: 1fr; gap: 0.7rem; }
+  .lp-week::before { left: 27px; right: auto; top: 10px; bottom: 10px; width: 4px; height: auto;
+      background: linear-gradient(180deg, #FACC15, #F472B6, #1D4ED8, #16A34A, #EA580C); }
+  .lp-week > div { display: grid; grid-template-columns: 54px 1fr; column-gap: 0.8rem; padding: 0.8rem 0.9rem 0.8rem 0; border: 0; background: transparent; box-shadow: none; }
+  .lp-week > div { margin-top: 0 !important; } .lp-week i { grid-row: 1 / 3; margin: 0 !important; } .lp-week b { text-align: left; } .lp-week-sum { box-shadow: 5px 5px 0 #FACC15; }
+}
 """
 
 UI_THEME_CSS_LANDING = """
@@ -9762,6 +9803,34 @@ def render_landing() -> None:
             st.session_state["reg_role_pending"] = db.ROLE_LABELS["veli"]
             st.session_state["lp_auth_mode"] = "register"
 
+    # ---------- Bir Velinin Haftası (açıkça örnek senaryo; kimsenin ağzından konuşmaz) ----------
+    st.markdown(
+        '<div class="lp lp-section lp-center" id="ornek-hafta"><div class="lp-kicker">Örnek Hafta</div>'
+        '<h2 class="lp-h2">Bir Velinin Haftası Nasıl Geçer?</h2>'
+        '<p class="lp-sub">8. sınıftaki bir öğrencinin velisi olduğunuzu düşünün. Kurşun Kalem\'le bir hafta şöyle işler:</p>'
+        '<div class="lp-week">'
+        '<div class="d1"><i>Pzt</i><b>Ödev Gelir</b><p>Öğretmen “Üslü İfadeler” ödevini gönderir. Çocuğunuz akşam 20 dakikada çözer, '
+        'serisini bir gün uzatır.</p></div>'
+        '<div class="d2"><i>Çar</i><b>Zorlandığı Yer Görünür</b><p>Sistem negatif üslü sorularda takıldığını fark eder; '
+        'konu “Gelişiyor” seviyesine işaretlenir.</p></div>'
+        '<div class="d3"><i>Per</i><b>Konu Yeniden Anlatılır</b><p>Kalemle yazılan animasyonlu dersi izler. Takıldığı yerde '
+        'Zeki Kurşun Kalem cevabı vermez, ipucu verir.</p></div>'
+        '<div class="d4"><i>Cmt</i><b>Kısa Seviye Kontrolü</b><p>Birkaç soruluk kontrolle konudaki ilerlemesi ölçülür, '
+        'öğretmen sonucu görür.</p></div>'
+        '<div class="d5"><i>Paz</i><b>Size Özet Gelir</b><p>Pazar akşamı haftalık özet gelir: kaç gün çalıştı, '
+        'nerede zorlandı, öğretmen ne dedi.</p></div>'
+        '</div>'
+        '<div class="lp-week-sum"><div class="lp-week-sum-h"><img src="' + MASCOT_DATA_URI + '" alt=""/>'
+        '<div><b>Haftalık Özet</b><small>Örnek · Pazar 20:00</small></div></div>'
+        '<ul><li>📅 Bu hafta <b>5 gün</b> çalıştı, serisi devam ediyor</li>'
+        '<li>✅ Güçlü olduğu konu: <b>Çarpanlar ve Katlar</b></li>'
+        '<li>🎯 Desteğe ihtiyacı olan konu: <b>Üslü İfadeler (negatif üs)</b></li>'
+        '<li>💬 Öğretmeninin notu: <i>“Konuyu tekrar etti, gelecek hafta pekiştireceğiz.”</i></li></ul>'
+        '<p class="lp-week-note">Bu bir örnek senaryodur; özetteki bilgiler çocuğunuzun gerçek çalışmasından oluşur.</p></div>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
     # ---------- Seviyeye göre öğrenme (koç kartı yalnızca paket fiyatı girilince görünür) ----------
     st.markdown(
         """
@@ -9877,18 +9946,6 @@ def render_landing() -> None:
         with t_quiz:
             st.caption("5 soru, yaklaşık 1 dakika. Cevaplarınız hiçbir yere kaydedilmez.")
             _lp_parent_quiz()
-
-    # ---------- Yorumlar (yalnızca gerçek yorum girilince görünür) ----------
-    if LANDING_TESTIMONIALS:
-        quotes = "".join(
-            f'<figure><blockquote>“{html.escape(t.get("metin", ""))}”</blockquote>'
-            f'<figcaption><b>{html.escape(t.get("kisi", ""))}</b><span>{html.escape(t.get("rol", ""))}</span></figcaption></figure>'
-            for t in LANDING_TESTIMONIALS
-        )
-        st.markdown(
-            f'<div class="lp lp-section lp-center" id="yorumlar"><div class="lp-kicker">Yorumlar</div>'
-            f'<h2 class="lp-h2">Kullananlar Ne Diyor?</h2><div class="lp-testi">{quotes}</div></div>',
-            unsafe_allow_html=True)
 
     # ---------- Fiyatlar ----------
     st.markdown(
@@ -10023,19 +10080,58 @@ def render_landing() -> None:
             unsafe_allow_html=True,
         )
 
-    # ---------- Kurucu mesajı ----------
+    # ---------- Kurucu mesajı + gerçek veli yorumları (aynı kutuda sırayla döner) ----------
     # Ayar satırları dosyada silinmiş ya da eksik kalmışsa sayfa çökmesin: varsayılanlar kullanılır
     _f_msg = str(globals().get("FOUNDER_MESSAGE", "") or "")
     _f_name = str(globals().get("FOUNDER_NAME", "Kurşun Kalem Dijital Ofis") or "Kurşun Kalem Dijital Ofis")
     _f_title = str(globals().get("FOUNDER_TITLE", "Kurucu") or "Kurucu")
+    _voices = [t for t in (globals().get("TEACHER_VOICES") or []) if str(t.get("metin", "")).strip()]
+    _testis = [t for t in (globals().get("LANDING_TESTIMONIALS") or []) if str(t.get("metin", "")).strip()]
+
+    def _initials(name: str) -> str:
+        return "".join(w[0] for w in str(name or "?").split()[:2]).upper() or "?"
+
+    slides: List[str] = []
     if _f_msg:
-        ini = "".join(w[0] for w in _f_name.split()[:2]).upper()
-        st.markdown(
-            f'<div class="lp lp-section"><div class="lp-founder"><div class="lp-founder-q">“</div>'
-            + "".join(f'<p>{html.escape(par.strip())}</p>' for par in _f_msg.split("\n\n") if par.strip())
-            + f'<div class="lp-founder-by"><span class="lp-av c0">{html.escape(ini)}</span>'
+        slides.append(
+            "".join(f'<p>{html.escape(par.strip())}</p>' for par in _f_msg.split("\n\n") if par.strip())
+            + f'<div class="lp-founder-by"><span class="lp-av c0">{html.escape(_initials(_f_name))}</span>'
             f'<div><b>{html.escape(_f_name)}</b><small>{html.escape(_f_title)}</small></div>'
-            f'<img src="{MASCOT_DATA_URI}" alt=""/></div></div></div>',
+            f'<img src="{MASCOT_DATA_URI}" alt=""/></div>')
+    for i, t in enumerate(_voices + _testis):
+        slides.append(
+            f'<p class="lp-testi-q">{html.escape(str(t.get("metin", "")).strip())}</p>'
+            f'<div class="lp-founder-by"><span class="lp-av c{(i + 1) % 4}">{html.escape(_initials(t.get("kisi", "")))}</span>'
+            f'<div><b>{html.escape(str(t.get("kisi", "")))}</b><small>{html.escape(str(t.get("rol", "")))}</small></div></div>')
+    if slides:
+        n = len(slides)
+        per = 9  # her mesaj ekranda kaç saniye kalsın
+        if n > 1:
+            # Saf CSS ile döngü: her slayt kendi diliminde görünür, sonra yumuşakça kaybolur
+            show = 100 / n
+            fade = min(4.0, show * 0.15)
+            anim_css = (f"@keyframes lpRot{n} {{ 0% {{ opacity: 0; visibility: visible; }} {fade:.2f}% {{ opacity: 1; }} "
+                        f"{show - fade:.2f}% {{ opacity: 1; }} {show:.2f}% {{ opacity: 0; visibility: hidden; }} 100% {{ opacity: 0; visibility: hidden; }} }}"
+                        + "".join(f".lp-rot .s{i} {{ animation: lpRot{n} {n * per}s linear {i * per}s infinite; }}" for i in range(n))
+                        + "".join(f".lp-rot .d{i} {{ animation: lpDot{n} {n * per}s linear {i * per}s infinite; }}" for i in range(n))
+                        + f"@keyframes lpDot{n} {{ 0%, {show:.2f}% {{ background: #1D4ED8; width: 22px; }} {show + 0.01:.2f}%, 100% {{ background: #CBD5E1; width: 8px; }} }}")
+            body = "".join(f'<div class="lp-slide s{i}">{sl}</div>' for i, sl in enumerate(slides))
+            dots = '<div class="lp-dots">' + "".join(f'<i class="d{i}"></i>' for i in range(n)) + "</div>"
+            st.markdown(f"<style>{anim_css}</style>", unsafe_allow_html=True)
+        else:
+            body, dots = f'<div class="lp-slide solo">{slides[0]}</div>', ""
+        if _voices and _testis:
+            kicker = '<div class="lp-kicker">Kurucumuz, Öğretmenlerimiz ve Velilerimiz Anlatıyor</div>'
+        elif _voices:
+            kicker = '<div class="lp-kicker">Kurucumuz ve Öğretmenlerimiz Anlatıyor</div>'
+        elif _testis:
+            kicker = '<div class="lp-kicker">Kurucumuzdan ve Velilerimizden</div>'
+        else:
+            kicker = ""
+        st.markdown(
+            f'<div class="lp lp-section lp-center" id="yorumlar">{kicker}</div>'
+            f'<div class="lp"><div class="lp-founder lp-rot"><div class="lp-founder-q">“</div>'
+            f'<div class="lp-stack">{body}</div>{dots}</div></div>',
             unsafe_allow_html=True,
         )
 
