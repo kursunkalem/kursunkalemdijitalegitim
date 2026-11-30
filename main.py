@@ -341,7 +341,9 @@ _MIGRATIONS = [("assignments", "video_url", "TEXT"),
                ("lessons", "seviye", "TEXT"),
                ("lesson_videos", "seviye", "TEXT"),
                ("student_items", "group_level", "TEXT"),
-               ("users", "title", "TEXT")]
+               ("users", "title", "TEXT"),
+               ("coach_notes", "etut_at", "TEXT"),
+               ("coach_notes", "etut_link", "TEXT")]
 
 # Şema her değiştiğinde bu değer değişir; uygulama bunu görünce tabloları yeniden kontrol eder
 SCHEMA_VERSION = hashlib.sha1((_SCHEMA_SQLITE + repr(_MIGRATIONS)).encode("utf-8")).hexdigest()[:12]
@@ -1275,16 +1277,25 @@ def coach_students(coach_id: int) -> List[Dict[str, Any]]:
     )
 
 
-def save_coach_note(coach_id: int, student_id: int, week: str, note: str) -> None:
+def save_coach_note(coach_id: int, student_id: int, week: str, note: str,
+                    etut_at: Optional[str] = None, etut_link: Optional[str] = None) -> None:
     if not active_coach_assignment(student_id, coach_id=coach_id):
         raise ValueError("Bu öğrencinin koçu değilsiniz.")
     text = (note or "").strip()
     if len(text) < 10:
         raise ValueError("Not en az birkaç cümle olmalı.")
+    link = (etut_link or "").strip() or None
+    if etut_at and not link:
+        raise ValueError("Etüt için görüşme bağlantısını (Google Meet, Zoom vb.) yazın.")
+    if link and not link.lower().startswith("https://"):
+        raise ValueError("Görüşme bağlantısı https:// ile başlamalı.")
+    if link and not etut_at:
+        raise ValueError("Etüt bağlantısı için gün ve saat seçin.")
     _x(
-        "INSERT INTO coach_notes (student_id, coach_id, week, note, created_at) VALUES (?,?,?,?,?) "
-        "ON CONFLICT(student_id, coach_id, week) DO UPDATE SET note = excluded.note, created_at = excluded.created_at",
-        (student_id, coach_id, week, text[:2000], _now()),
+        "INSERT INTO coach_notes (student_id, coach_id, week, note, created_at, etut_at, etut_link) VALUES (?,?,?,?,?,?,?) "
+        "ON CONFLICT(student_id, coach_id, week) DO UPDATE SET note = excluded.note, created_at = excluded.created_at, "
+        "etut_at = excluded.etut_at, etut_link = excluded.etut_link",
+        (student_id, coach_id, week, text[:2000], _now(), etut_at, link[:500] if link else None),
     )
 
 
@@ -3189,7 +3200,7 @@ except Exception:  # eski Streamlit resmi kabul etmezse kalem emojisi
 BRAND_NAME = "KURŞUN KALEM DİJİTAL OKUL"
 # İletişim: kendi numaranı yazana kadar boş bırak; boşsa sitede telefon gösterilmez.
 SUPPORT_PHONE = "0506 507 20 47"  # boş bırakılırsa sitede telefon ve WhatsApp gösterilmez
-SUPPORT_EMAIL = "destek@kursunkalemdijitalofis.com.tr"
+SUPPORT_EMAIL = "destek@kursunkalemdijitalokul.com.tr"
 
 
 def _whatsapp_link(text: str = "Merhaba, Kurşun Kalem Dijital Okul hakkında bilgi almak istiyorum.") -> str:
@@ -3584,7 +3595,7 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
         "Kitaptaki ya da defterdeki sorunun fotoğrafını yükle; Dijimentor önce ipucu versin ya da adım adım çözsün.",
     ),
     "Öğretmene Sor": (
-        "Öğretmene Sor",
+        "Ben Bilmem, Öğretmenim Bilir!",
         "Takıldığın sorunun fotoğrafını gönder; öğretmen ekibimiz adım adım çözümüyle cevaplasın.",
     ),
     "Soru Havuzu": (
@@ -3703,7 +3714,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
         ("Soru Bankam", "Soru Bankam", ":material/inventory_2:"),
         ("Öğrenci Portalı & Çözüm", "Öğrenci Portalı", ":material/quiz:"),
         ("Fotoğrafla Çöz", "Fotoğrafla Çöz", ":material/photo_camera:"),
-        ("Öğretmene Sor", "Öğretmene Sor", ":material/contact_support:"),
+        ("Öğretmene Sor", "Öğretmenim Bilir", ":material/contact_support:"),
         ("Dijimentor", "Dijimentor", ":material/event_note:"),
         ("Öğrenci Röntgeni", "Öğrenci Röntgeni", ":material/monitor_heart:"),
     ]),
@@ -4742,6 +4753,9 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
 .kp-banner { border-radius: 12px; padding: 0.75rem 1rem; margin-bottom: 0.9rem; font-size: 0.92rem; color: #0F172A; }
 .kp-banner-hw { background: #EFF6FF; border: 1px solid #BFDBFE; }
 .kp-banner-review { background: #FEF9C3; border: 1px solid #FDE047; }
+.kp-banner-ai { background: #FFF7ED; border: 1px solid #FED7AA; }
+.kp-ok-chip { display: inline-block; margin-left: 0.6rem; padding: 0.1rem 0.55rem; border-radius: 999px; font-size: 0.78rem;
+  font-weight: 700; background: #DCFCE7; color: #15803D; }
 .kp-code { font-family: ui-monospace, monospace; font-weight: 800; font-size: 1.05rem; letter-spacing: 0.12em; background: #FFFFFF; border: 1px dashed #1D4ED8; border-radius: 8px; padding: 0.1rem 0.5rem; }
 .kp-step { padding: 0.5rem 0; }
 .kp-streak-hero { display: flex; align-items: center; gap: 1.2rem; background: #FFF7ED; border: 1px solid #FED7AA; border-radius: 16px; padding: 1.2rem 1.4rem; }
@@ -7518,8 +7532,8 @@ def render_parent_notification_center() -> None:
 # altında ve Profil sayfasında otomatik olarak bu bilgilerle gösterilir.
 # ==============================================================================
 KVKK_BILGI: Dict[str, str] = {
-    "unvan": "[ŞİRKET ÜNVANI ya da ŞAHIS İŞLETMESİ SAHİBİNİN ADI SOYADI]",
-    "adres": "[AÇIK ADRES]",
+    "unvan": "Kurşun Kalem EdTech",
+    "adres": "Yeşilce, Göktürk Cd 34418 Kağıthane/İstanbul",
     "vergi_no": "[MERSİS NO ya da VERGİ NO]",
     "kep": "[VARSA KEP ADRESİ]",
     "eposta": SUPPORT_EMAIL,
@@ -7570,7 +7584,7 @@ Yalnızca hizmeti sunmak için gereken verileri işleriz. Kart bilgileriniz bize
 | Eğitim ve performans | Sınıf düzeyi, çözülen sorular, deneme sonuçları, hata defteri, çalışma serisi, rozetler, ödev teslimleri, hazırladığı ya da izlediği animasyonlu dersler | Öğrenci |
 | Sınıf bilgileri | Sınıf adı, sınıf kodu, atanan ödevler | Öğretmen |
 | Veli bağlantısı | Velinin hangi öğrenciye bağlı olduğu | Veli |
-| Yüklediğiniz içerik | "Fotoğrafla Çöz" ve "Öğretmene Sor" ile gönderilen soru fotoğrafları, yazılan sorular ve notlar; çözüm ekibinin cevapları | Öğrenci, çözüm ekibi öğretmenleri |
+| Yüklediğiniz içerik | "Fotoğrafla Çöz" ve "Öğretmenim Bilir" ile gönderilen soru fotoğrafları, yazılan sorular ve notlar; çözüm ekibinin cevapları | Öğrenci, çözüm ekibi öğretmenleri |
 | Müşteri işlem | Seçilen paket, ödeme tutarı, ödeme durumu, fatura için iyzico'ya iletilen ad soyad, e-posta ve T.C. kimlik no | Paket satın alan kullanıcı |
 
 Fotoğraflar sunucularımızda saklanmaz; yalnızca çözüm üretmek için yapay zekâ hizmetine gönderilir. Özel nitelikli kişisel veri (sağlık, din vb.) toplamayız; lütfen fotoğraf ve notlarda bu tür bilgilere yer vermeyin.
@@ -7585,7 +7599,7 @@ Verilerinizi aşağıdaki amaçlarla ve KVKK'nın 5. maddesinin 2. fıkrasındak
 | Soru üretimi, mini deneme, hata defteri, tekrar testleri, Dijimentor planı ve fotoğrafla çözüm hizmetinin sunulması | (c) Sözleşmenin ifası |
 | Seri, günlük hedef ve rozetlerin hesaplanması | (c) Sözleşmenin ifası |
 | Öğretmenin sınıfa ödev ataması ve sonuçları görmesi | (c) Sözleşmenin ifası |
-| "Öğretmene Sor" ile gönderilen soruların çözüm ekibi öğretmenlerince cevaplanması, cevap kalitesinin ve ekip ödemelerinin takibi | (c) Sözleşmenin ifası; (f) meşru menfaat |
+| "Öğretmenim Bilir" ile gönderilen soruların çözüm ekibi öğretmenlerince cevaplanması, cevap kalitesinin ve ekip ödemelerinin takibi | (c) Sözleşmenin ifası; (f) meşru menfaat |
 | Bağlı veliye öğrencinin çalışma özetinin gösterilmesi ve haftalık rapor gönderilmesi | (c) Sözleşmenin ifası |
 | Paket satışı, ödeme doğrulama, kota yönetimi, faturalandırma | (c) Sözleşmenin ifası; (ç) hukuki yükümlülük (vergi mevzuatı) |
 | Destek taleplerinin yanıtlanması | (c) Sözleşmenin ifası |
@@ -7610,7 +7624,7 @@ Verilerinizi yalnızca hizmeti sunmak için gereken ölçüde, aşağıdaki alı
 | Bağlı veli | Öğrencinin çalışma özeti, deneme sonuçları, rozetleri, konu seviyeleri, koç öğretmenin haftalık notları | Veli takibi (öğrencinin paylaştığı bağlantı koduyla) |
 | Koç öğretmen (yalnızca Koçlu Takip paketinde ya da kurumun atamasında) | Öğrencinin adı, sınıfı, çalışma özeti, konu seviyeleri | Haftalık takip, geri bildirim notu ve seviyeye uygun içerik gönderimi; koçluk bitince erişim sona erer |
 | Sınıfın öğretmeni | Öğrencinin adı, ödev sonuçları, haftalık çözülen soru sayısı | Ödev ve sınıf takibi (öğrencinin katıldığı sınıf için) |
-| Çözüm ekibindeki öğretmenler | Öğrencinin adı ve soyadının baş harfi, sınıf düzeyi, gönderdiği soru fotoğrafı ve notu | "Öğretmene Sor" sorusunun cevaplanması |
+| Çözüm ekibindeki öğretmenler | Öğrencinin adı ve soyadının baş harfi, sınıf düzeyi, gönderdiği soru fotoğrafı ve notu | "Öğretmenim Bilir" sorusunun cevaplanması |
 | Yetkili kamu kurum ve kuruluşları | Talep edilen veriler | Hukuki yükümlülük |
 
 **Yurt dışı**
@@ -7696,7 +7710,7 @@ sözleşme kurulmadan önce sizi bilgilendirmek için hazırlanmıştır.
 #### 2. Hizmetin temel nitelikleri
 Kurşun Kalem Dijital Okul, internet üzerinden sunulan bir eğitim hizmetidir:
 - **Abonelik paketleri:** Seçilen paketin kapsamındaki aylık soru üretim kotası, Dijimentor planları ve ilgili modüllere erişim.
-- **Öğretmene Sor soru paketleri:** Öğrencinin gönderdiği her soru fotoğrafının, çözüm ekibimizdeki bir öğretmen tarafından
+- **Öğretmenim Bilir soru paketleri:** Öğrencinin gönderdiği her soru fotoğrafının, çözüm ekibimizdeki bir öğretmen tarafından
   yazılı ve/veya fotoğraflı çözümle cevaplanması. Bir soru = bir kredi.
 - Yapay zekâ ile üretilen içerikler hata içerebilir; öğretmen cevapları insan tarafından hazırlanır.
 
@@ -7707,7 +7721,7 @@ Kurşun Kalem Dijital Okul, internet üzerinden sunulan bir eğitim hizmetidir:
 
 #### 4. İfa (teslim)
 Ödemeniz doğrulandığında satın aldığınız paket ya da soru kredileri **hesabınıza anında tanımlanır.**
-Öğretmene Sor sorularının cevaplanma süresi ekibin yoğunluğuna göre değişir; cevaplanamayan sorunun kredisi otomatik iade edilir.
+Öğretmenim Bilir sorularının cevaplanma süresi ekibin yoğunluğuna göre değişir; cevaplanamayan sorunun kredisi otomatik iade edilir.
 
 #### 5. Cayma hakkı
 - Sözleşmenin kurulduğu tarihten itibaren **14 gün** içinde hiçbir gerekçe göstermeden ve cezai şart ödemeden cayabilirsiniz.
@@ -7741,7 +7755,7 @@ LEGAL_MESAFELI_SATIS_MD = """
 alıcı, onun velisi veya vasisidir ya da onların onayıyla hareket eder.
 
 #### Madde 2 – Konu
-Bu sözleşme, alıcının internet sitesi üzerinden elektronik ortamda satın aldığı abonelik paketi ya da Öğretmene Sor soru
+Bu sözleşme, alıcının internet sitesi üzerinden elektronik ortamda satın aldığı abonelik paketi ya da Öğretmenim Bilir soru
 paketinin sunulmasına ilişkin tarafların hak ve yükümlülüklerini, 6502 sayılı Kanun ve Mesafeli Sözleşmeler Yönetmeliği
 hükümlerine göre düzenler.
 
@@ -7750,7 +7764,7 @@ Hizmetin adı, kapsamı, KDV dahil toplam bedeli ve ödeme şekli, ödeme önces
 bu sözleşmenin ayrılmaz parçasıdır. Ödeme iyzico altyapısıyla alınır.
 
 #### Madde 4 – İfa
-Ödeme doğrulandığında hizmet alıcının hesabına anında tanımlanır. Öğretmene Sor kredileri süresizdir; her gönderilen soru bir
+Ödeme doğrulandığında hizmet alıcının hesabına anında tanımlanır. Öğretmenim Bilir kredileri süresizdir; her gönderilen soru bir
 kredi düşer. Çözüm ekibi tarafından cevaplanamayan (okunmayan, eksik, eğitim dışı) sorularda kredi iade edilir.
 
 #### Madde 5 – Tarafların yükümlülükleri
@@ -7779,7 +7793,7 @@ LEGAL_IADE_MD = """
 **İPTAL, CAYMA VE İADE KOŞULLARI**
 
 - **14 gün cayma:** Satın alma tarihinden itibaren 14 gün içinde {eposta} adresine yazarak cayma hakkınızı kullanabilirsiniz.
-- **Öğretmene Sor kredileri:** 14 gün içinde başvurursanız **kullanılmamış kredilerin** bedeli orantılı olarak iade edilir.
+- **Öğretmenim Bilir kredileri:** 14 gün içinde başvurursanız **kullanılmamış kredilerin** bedeli orantılı olarak iade edilir.
   Kullanılmış (gönderilmiş) sorular, hizmet onayınızla ifa edildiği için iade edilmez.
 - **Cevaplanamayan soru:** Çözüm ekibi sorunuzu cevaplayamazsa (fotoğraf okunmuyor, soru eksik vb.) krediniz **otomatik olarak**
   hesabınıza iade edilir; ayrıca başvurmanız gerekmez.
@@ -7804,10 +7818,11 @@ Platformu kullanarak bu şartları kabul etmiş olursunuz.
 - Öğretmen hesabı ile yalnızca kendi sınıflarınızın verilerine erişebilirsiniz.
 
 #### 3. Yapay zekâ ile üretilen içerik
-Sorular, çözümler ve planlar yapay zekâ ile üretilebilir ve **hata içerebilir.** Öğretmen hesaplarında sorular yayımlanmadan
-önce öğretmen onayından geçer. Platform, sınav sonucu ya da başarı garantisi vermez.
+Sorular, çözümler ve planlar yapay zekâ ile üretilebilir ve **hata içerebilir.** Öğretmenin verdiği ödevlerde sorular öğrenciye
+gitmeden önce öğretmen onayından geçer. Bireysel kullanımda üretilen sorular öğretmen onayından geçmez ve uygulamada bu şekilde
+işaretlenir. Platform, sınav sonucu ya da başarı garantisi vermez.
 
-#### 4. Öğretmene Sor
+#### 4. Öğretmenim Bilir
 - Yalnızca eğitimle ilgili soruların fotoğrafını gönderin. Fotoğrafta **adınızı, yüzünüzü ya da başka kişisel bilgiyi** göstermeyin.
 - Sınav sırasında kopya amacıyla kullanım, hakaret, uygunsuz içerik ve sistemi kötüye kullanma yasaktır; bu durumda hesap
   kapatılabilir ve kullanılmış krediler iade edilmez.
@@ -9328,6 +9343,27 @@ def week_label(week: str) -> str:
         return week
 
 
+ETUT_MINUTES = 20
+_TR_DAYS = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+_TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"]
+
+
+def etut_markdown(n: Dict[str, Any]) -> str:
+    """Koç notundaki etüt bilgisini tek satırlık Markdown'a çevirir; etüt yoksa boş metin döner."""
+    at, link = n.get("etut_at"), n.get("etut_link")
+    if not at or not link:
+        return ""
+    try:
+        t = datetime.fromisoformat(str(at))
+    except ValueError:
+        return ""
+    when = f"{_TR_DAYS[t.weekday()]} {t.day} {_TR_MONTHS[t.month - 1]}, {t:%H:%M}"
+    if datetime.now() > t + timedelta(minutes=ETUT_MINUTES + 10):
+        return f"🎯 **Birebir etüt:** {when} · {ETUT_MINUTES} dk · _saati geçti_"
+    safe = str(link).replace(")", "%29").replace(" ", "%20")
+    return f"🎯 **Birebir etüt:** {when} · {ETUT_MINUTES} dk · [Görüşmeye katıl]({safe})"
+
+
 if COACH_PLAN_PRICE > 0:
     SUBSCRIPTION_TIERS.append({
         "id": "kocluk",
@@ -9643,7 +9679,7 @@ Platform hakkında bildiklerin (yalnızca bunlara ve aşağıdaki özelliklere d
 - Öğretmen: Soru & Redaksiyon Fabrikası'nda yapay zekâya taslak soru hazırlatır, onaylar; Sınıflarım'da sınıf açar, ödev verir,
   seviye gruplarına içerik gönderir, Haftanın Yıldızları panosunu sınıfla paylaşabilir. Animasyonlu Ders'te ders hazırlatıp paylaşır.
 - Koç öğretmen: Koç Paneli'nden kendisine atanan öğrencileri haftalık takip eder ve not yazar. Her pazartesi "Haftanın Koçu" seçilir.
-- Öğrenci: ödevleri Öğrenci Portalı'nda çözer, Fotoğrafla Çöz ile soru fotoğrafı yükler, Öğretmene Sor ile gerçek öğretmene sorar,
+- Öğrenci: ödevleri Öğrenci Portalı'nda çözer, Fotoğrafla Çöz ile soru fotoğrafı yükler, Öğretmenim Bilir ile gerçek öğretmene sorar,
   Seviyem'de konu seviyesini görür, her gün çalışarak seri yapar ve rozet kazanır; 7 gün üst üste çalışan Haftanın Yıldızı olur.
 - Veli: Veli Takip Paneli'nde çocuğunun çalışmasını, seviyelerini ve koç notlarını görür.
 - Destek e-postası: {SUPPORT_EMAIL}
@@ -10335,7 +10371,7 @@ def render_landing() -> None:
                     <div class="lp-price-val">{min_student} ₺ <small>/ ay'dan başlayan</small></div>
                     <div class="lp-price-desc">Öğretmeni sistemi kullanmayan öğrenciler için.</div>
                     <ul class="lp-price-list">
-                        <li>Öğretmene Sor: ilk {HELP_FREE_TRIAL} soru ücretsiz</li>
+                        <li>Öğretmenim Bilir: ilk {HELP_FREE_TRIAL} soru ücretsiz</li>
                         <li>Animasyonlu ders anlatımı</li>
                         <li>Konu konu seviye haritası</li>
                         <li>Fotoğrafla soru çözümü</li>
@@ -10367,7 +10403,7 @@ def render_landing() -> None:
             )
             pack_rows = "".join(
                 f'<tr><td><a class="lp-tier-link" href="?paket={html.escape(pk["id"])}" target="_self">'
-                f'<b>Öğretmene Sor · {html.escape(pk["name"])}</b><br><small>{html.escape(pk.get("note", ""))}; '
+                f'<b>Öğretmenim Bilir · {html.escape(pk["name"])}</b><br><small>{html.escape(pk.get("note", ""))}; '
                 f'bir kez alınır, abonelik değildir</small></a></td><td>Kredi</td>'
                 f'<td class="p">{_tl_para(pk["price"])} ₺</td>'
                 f'<td class="go"><a class="lp-tier-btn" href="?paket={html.escape(pk["id"])}" target="_self">Seç →</a></td></tr>'
@@ -10379,7 +10415,7 @@ def render_landing() -> None:
                 unsafe_allow_html=True,
             )
             st.caption(
-                f"Öğretmene Sor'da ilk {HELP_FREE_TRIAL} soru ücretsizdir. Satın alma tarihinden itibaren 14 gün içinde, "
+                f"Öğretmenim Bilir'de ilk {HELP_FREE_TRIAL} soru ücretsizdir. Satın alma tarihinden itibaren 14 gün içinde, "
                 "paketin kotası hiç kullanılmadıysa bedelin tamamı iade edilir; ayrıntılar İptal ve İade Koşulları'nda."
             )
             if INSTALLMENT_NOTE:
@@ -10747,7 +10783,7 @@ if _pending_pkg:
     elif _ph and "Öğretmene Sor" in ALLOWED_PAGES:
         st.session_state["help_pack_sel"] = _ph["id"]
         st.session_state.active_page = "Öğretmene Sor"
-        st.toast(f"Öğretmene Sor · {_ph['name']} seçildi.", icon="✅")
+        st.toast(f"Öğretmenim Bilir · {_ph['name']} seçildi.", icon="✅")
     elif _ph or _pt:
         st.toast("Bu paket öğrenci ve veli hesapları içindir.", icon="ℹ️")
 if "active_page" not in st.session_state or st.session_state.active_page not in ALLOWED_PAGES:
@@ -11973,7 +12009,8 @@ elif current_page == "Öğrenci Portalı & Çözüm":
         if active_hw:
             # Ödevde metin (ve cevap anahtarı) gizli kalır, öğrenci değiştiremez
             st.markdown(
-                f'<div class="kp-banner kp-banner-hw"><b>Ödev:</b> {html.escape(active_hw["title"])}</div>',
+                f'<div class="kp-banner kp-banner-hw"><b>Ödev:</b> {html.escape(active_hw["title"])}'
+                f'<span class="kp-ok-chip">✓ Öğretmen onaylı sorular</span></div>',
                 unsafe_allow_html=True,
             )
             exam_source = st.session_state.get("portal_exam_source", "")
@@ -12017,6 +12054,13 @@ elif current_page == "Öğrenci Portalı & Çözüm":
                 st.session_state["exam_start_ts"] = time.time()
 
             st.markdown(f"#### Aktif Mini Deneme ({len(questions)} Soru)")
+            if not active_hw:
+                st.markdown(
+                    '<div class="kp-banner kp-banner-ai"><b>🤖 Öğretmen onayından geçmedi.</b> Bu deneme bir öğretmen ödevi değil; '
+                    'yapay zekâ ile üretilen sorular hata içerebilir. Yanlış görünen bir soru olursa '
+                    '<b>Ben Bilmem, Öğretmenim Bilir!</b> ile bir öğretmene sorabilirsin.</div>',
+                    unsafe_allow_html=True,
+                )
             st.caption("Boş bırakmak isterseniz **Boş Bırak** seçeneğini işaretleyebilir veya seçim yapmayabilirsiniz; boş sorular yanlışa sayılmaz.")
             user_answers: Dict[int, Optional[str]] = {}
             q_durations: Dict[int, float] = {}
@@ -12602,6 +12646,8 @@ elif current_page == "Veli Takip Paneli":
         for n in child_notes:
             with st.container(border=True):
                 st.markdown(f"**{html.escape(week_label(n['week']))}** · {html.escape(n['coach_name'])}")
+                if etut_markdown(n):
+                    st.info(etut_markdown(n))
                 st.write(n["note"])
     child_levels = db.student_levels(LIVE_STUDENT_ID)
     if child_levels:
@@ -12931,7 +12977,7 @@ elif current_page == "Fotoğrafla Çöz":
         fx1, fx2 = st.columns([4, 1], vertical_alignment="center")
         fx1.caption("Yapay zekâ anında cevap verir. Bir öğretmenin çözümünü istersen soruyu öğretmen ekibimize gönder.")
         with fx2:
-            if st.button("Öğretmene sor", key="photo_to_help", width="stretch", icon=":material/contact_support:"):
+            if st.button("Öğretmenime sor", key="photo_to_help", width="stretch", icon=":material/contact_support:"):
                 navigate_to("Öğretmene Sor")
     ph1, ph2 = st.columns([1.2, 1])
     with ph1:
@@ -13403,7 +13449,7 @@ elif current_page == "Öğretmene Sor":
             pb_mail = bc2.text_input("E-posta", value=USER.get("email", ""), key="pk_mail")
             pb_tc = bc3.text_input("T.C. kimlik no", max_chars=11, key="pk_tc",
                                    help="iyzico fatura için ister; yalnızca ödeme isteğine eklenir, saklanmaz.")
-            pk_ok = legal_consent_box({"name": f"Öğretmene Sor {sel_pack['name']}", "price": int(sel_pack["price"])}, "pack")
+            pk_ok = legal_consent_box({"name": f"Öğretmenim Bilir {sel_pack['name']}", "price": int(sel_pack["price"])}, "pack")
             pa1, pa2, pa3 = st.columns(3)
             with pa1:
                 if st.button("Ödeme formunu aç", key="pk_pay", type="primary", width="stretch", disabled=not pk_ok):
@@ -13412,14 +13458,14 @@ elif current_page == "Öğretmene Sor":
                         res_dict = initialize_iyzico_checkout(
                             buyer_name=" ".join(nm[:-1]) or (nm[0] if nm else ""), buyer_surname=nm[-1] if len(nm) > 1 else "",
                             buyer_email=pb_mail, buyer_phone="", amount_try=float(sel_pack["price"]),
-                            basket_title=f"{BRAND_NAME} - Öğretmene Sor {sel_pack['name']}", identity_number=pb_tc,
+                            basket_title=f"{BRAND_NAME} - Öğretmenim Bilir {sel_pack['name']}", identity_number=pb_tc,
                         )
                     except Exception as exc:
                         res_dict = {"status": "failure", "errorMessage": str(exc)}
                     if res_dict.get("status") == "success" and res_dict.get("token"):
                         db.create_payment(res_dict["token"], USER["id"], int(sel_pack["price"]), "soru_paketi",
                                           {"kind": "help_credits", "pack": sel_pack["id"], "credits": sel_pack["credits"],
-                                           "name": f"Öğretmene Sor {sel_pack['name']}", "consent": consent_record()})
+                                           "name": f"Öğretmenim Bilir {sel_pack['name']}", "consent": consent_record()})
                         st.session_state["iyzico_last_response"] = res_dict
                         st.success("Güvenli ödeme sayfan hazır. Ödeme bitince siteye dönersin ve hakların otomatik eklenir.")
                     else:
@@ -13542,7 +13588,7 @@ elif current_page == "Soru Havuzu":
                                         reports.send_email(
                                             cfg, student["email"], "Kurşun Kalem • Sorun cevaplandı",
                                             f"Merhaba {student.get('name', '')},\n\nGönderdiğin {hq.get('branch') or ''} sorusu "
-                                            "öğretmenimiz tarafından cevaplandı. Cevabı görmek için Öğretmene Sor sayfasına gir.\n\n"
+                                            "öğretmenimiz tarafından cevaplandı. Cevabı görmek için Öğretmenim Bilir sayfasına gir.\n\n"
                                             "Kurşun Kalem Dijital Okul",
                                         )
                                 except Exception:
@@ -14291,13 +14337,16 @@ elif current_page == "Seviyem":
                 """,
                 unsafe_allow_html=True,
             )
-            st.caption("Koçun her hafta sonuçlarına bakar, sana uygun ders ve video gönderir ve bir not yazar. "
-                       "Notları velin de görür. Koçunla platform dışında (telefon, sosyal medya) iletişim kurmana gerek yok.")
+            st.caption("Koçun her hafta sonuçlarına bakar, sana uygun ders ve video gönderir, bir not yazar ve seninle "
+                       f"{ETUT_MINUTES} dakikalık birebir online etüt yapar. Etüt bağlantısı notunda olur; notları velin de görür. "
+                       "Koçunla platform dışında (telefon, sosyal medya) iletişim kurmana gerek yok.")
             notes = db.coach_notes_for_student(uid)
             if not notes:
                 st.info("Koçunun ilk notu bu hafta içinde burada olacak.")
             for n in notes:
                 st.markdown(f"**{html.escape(week_label(n['week']))}** · {html.escape(n['coach_name'])}")
+                if etut_markdown(n):
+                    st.info(etut_markdown(n))
                 st.write(n["note"])
         elif not plan_now.get("has_coaching"):
             if COACH_PLAN_PRICE > 0:
@@ -14382,9 +14431,31 @@ elif current_page == "Koç Paneli":
             prev = next((n for n in db.coach_notes_for_student(sel, 5) if n["week"] == this_week and int(n["coach_id"]) == cid), None)
             note_txt = st.text_area("Öğrenciye ve veliye not", value=prev["note"] if prev else "", height=130, key=f"cn_{sel}_{this_week}",
                                     placeholder="Bu hafta neyi iyi yaptı, nerede zorlandı, gelecek hafta ne yapmalı?")
+            with st.container(border=True):
+                st.markdown(f"**🎯 Bu haftanın birebir etüdü** · {ETUT_MINUTES} dakika, online")
+                prev_at = None
+                if prev and prev.get("etut_at"):
+                    try:
+                        prev_at = datetime.fromisoformat(str(prev["etut_at"]))
+                    except ValueError:
+                        prev_at = None
+                has_etut = st.checkbox("Bu hafta etüt var", value=bool(prev_at) or not prev, key=f"ce_on_{sel}_{this_week}")
+                etut_at_val, etut_link_val = None, None
+                if has_etut:
+                    wk_y, wk_w = this_week.split("-W")
+                    default_day = prev_at.date() if prev_at else date.fromisocalendar(int(wk_y), int(wk_w), 4)
+                    e1, e2 = st.columns(2)
+                    e_day = e1.date_input("Gün", value=default_day, format="DD.MM.YYYY", key=f"ce_day_{sel}_{this_week}")
+                    e_time = e2.time_input("Saat", value=prev_at.time() if prev_at else datetime.strptime("17:00", "%H:%M").time(),
+                                           step=900, key=f"ce_time_{sel}_{this_week}")
+                    etut_link_val = st.text_input("Görüşme bağlantısı", value=(prev or {}).get("etut_link") or "",
+                                                  key=f"ce_link_{sel}_{this_week}", placeholder="https://meet.google.com/...")
+                    etut_at_val = datetime.combine(e_day, e_time).isoformat(timespec="minutes")
+                    st.caption("Bağlantıyı yalnızca buraya yazın; öğrenci de veli de aynı yerde görür. "
+                               "Öğrenciyle telefon ya da sosyal medyadan ayrıca iletişim kurmayın.")
             if st.button("Notu kaydet", type="primary", key=f"cn_save_{sel}"):
                 try:
-                    db.save_coach_note(cid, sel, this_week, note_txt)
+                    db.save_coach_note(cid, sel, this_week, note_txt, etut_at_val, etut_link_val)
                     record_activity("Koç Paneli", f"{stu['name']} için haftalık not yazıldı")
                     st.success("Not kaydedildi; öğrenci ve veli görebilir.")
                     st.rerun()
@@ -14411,6 +14482,8 @@ elif current_page == "Koç Paneli":
                     if int(n["coach_id"]) == cid:
                         st.markdown(f"**{html.escape(week_label(n['week']))}**")
                         st.write(n["note"])
+                        if etut_markdown(n):
+                            st.markdown(etut_markdown(n))
 
 # ==============================================================================
 # KAYITLAR (YÖNETİCİ): kayıtlı kullanıcılar
