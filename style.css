@@ -366,3 +366,33 @@ h1 em { background-repeat: no-repeat; background-size: 100% 100%; animation: kkM
 @media (max-width: 860px) { .tiers { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .tier-mascot { animation: none; } }
 @media (max-width: 520px) { .tier { padding: 1.5rem 1.3rem; } .tier-mascot { width: 58px; right: 12px; top: 12px; } .tier-oo h3 { padding-right: 56px; } }
+
+/* Girişte kademe seçimi */
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 1.1rem; }
+.pick span { font-size: .86rem; font-weight: 600; color: #64748B; margin-right: 2px; }
+.pick a { font-size: .9rem; font-weight: 700; text-decoration: none; padding: .45rem .85rem; border-radius: 99px; transition: transform .15s; }
+.pick a:hover { transform: translateY(-2px); }
+.pick-oo { background: #FEF9C3; color: #92400E; border: 1.5px solid #FDE68A; }
+.pick-li { background: #0F172A; color: #fff; border: 1.5px solid #0F172A; }
+.pick + .trust { margin-top: .8rem; }
+@media (max-width: 520px) { .pick span { flex-basis: 100%; } }
+
+/* Okulla bire bir · Pratik · Hesaplı */
+.values { padding: 8px 0 24px; }
+.values-in { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.val { display: flex; gap: 14px; align-items: flex-start; background: #fff; border: 1px solid #E2E8F0; border-radius: 18px; padding: 1.2rem 1.25rem;
+  box-shadow: 0 20px 40px -30px rgba(15,23,42,.35); }
+.val-ic { flex: none; width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; font-size: 1.5rem; }
+.val h3 { font-size: 1.08rem; margin-bottom: .3rem; }
+.val p { margin: 0; font-size: .92rem; line-height: 1.55; color: #475569; }
+.val p b { color: #0F172A; }
+@media (max-width: 900px) { .values-in { grid-template-columns: 1fr; gap: 12px; } }
+
+/* Koçluk fiyatı */
+.coach-buy { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
+.coach-price { display: flex; flex-direction: column; }
+.coach-price b { font-size: 1.9rem; font-weight: 800; color: #0F172A; line-height: 1; letter-spacing: -.02em; }
+.coach-price span { font-size: .85rem; color: #64748B; margin-top: 2px; }
+.coach-price small { font-size: .8rem; color: #1D4ED8; font-weight: 600; margin-top: 4px; }
+.coach-wa { margin-top: .7rem; }
+.soon-grid.one { grid-template-columns: 1fr; max-width: 560px; }
