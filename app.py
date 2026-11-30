@@ -3189,7 +3189,7 @@ except Exception:  # eski Streamlit resmi kabul etmezse kalem emojisi
 BRAND_NAME = "KURŞUN KALEM DİJİTAL OKUL"
 # İletişim: kendi numaranı yazana kadar boş bırak; boşsa sitede telefon gösterilmez.
 SUPPORT_PHONE = "0506 507 20 47"  # boş bırakılırsa sitede telefon ve WhatsApp gösterilmez
-SUPPORT_EMAIL = "destek@kursunkalemdijitalofis.com.tr"
+SUPPORT_EMAIL = "destek@kursunkalemdijitalokul.com.tr"
 
 
 def _whatsapp_link(text: str = "Merhaba, Kurşun Kalem Dijital Okul hakkında bilgi almak istiyorum.") -> str:
@@ -7518,8 +7518,8 @@ def render_parent_notification_center() -> None:
 # altında ve Profil sayfasında otomatik olarak bu bilgilerle gösterilir.
 # ==============================================================================
 KVKK_BILGI: Dict[str, str] = {
-    "unvan": "[ŞİRKET ÜNVANI ya da ŞAHIS İŞLETMESİ SAHİBİNİN ADI SOYADI]",
-    "adres": "[AÇIK ADRES]",
+    "unvan": "Kurşun Kalem EdTech",
+    "adres": "Yeşilce, Göktürk Cd 34418 Kağıthane/İstanbul",
     "vergi_no": "[MERSİS NO ya da VERGİ NO]",
     "kep": "[VARSA KEP ADRESİ]",
     "eposta": SUPPORT_EMAIL,
