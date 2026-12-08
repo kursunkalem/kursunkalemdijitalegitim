@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex"/>
+<link rel="icon" href="/logo.svg" type="image/svg+xml"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@700;800&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="/style.css?v=20261208c"/>
+<title>Sayfa bulunamadı | Kurşun Kalem Dijital Okul</title>
+<style>
+.nf { min-height: 100vh; display: grid; place-items: center; padding: 40px 20px;
+  background: radial-gradient(800px 500px at 80% 0%, #DBEAFE 0, #EFF6FF 40%, #fff 75%); }
+.nf-box { max-width: 560px; text-align: center; }
+.nf-box img.m { width: 140px; height: auto; transform: rotate(-12deg); animation: kkBob 3s ease-in-out infinite; }
+.nf-code { font-family: "Plus Jakarta Sans", Inter, sans-serif; font-weight: 800; font-size: clamp(4rem, 14vw, 7rem); line-height: 1;
+  color: #1D4ED8; letter-spacing: -.04em; margin: .6rem 0 .2rem; }
+.nf-box h1 { font-size: clamp(1.5rem, 4vw, 2rem); margin: 0 0 .6rem; }
+.nf-box p { color: #475569; margin: 0 0 1.6rem; line-height: 1.6; }
+.nf-links { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.nf-more { margin-top: 1.4rem; font-size: .92rem; color: #64748B; }
+.nf-more a { color: #1D4ED8; font-weight: 600; }
+.nf-line { display: block; margin: .4rem auto 0; width: 220px; height: 20px; }
+@media (prefers-reduced-motion: reduce) { .nf-box img.m { animation: none; } }
+</style>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<meta name="theme-color" content="#1D4ED8"/>
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"/>
+<meta name="apple-mobile-web-app-title" content="Kurşun Kalem"/>
+</head><body>
+<main class="nf"><div class="nf-box">
+  <img class="m" src="/maskot.svg?v=2" alt="" width="140" height="162"/>
+  <div class="nf-code">404</div>
+  <svg class="nf-line" viewBox="0 0 220 20" aria-hidden="true"><path d="M4 12 C50 2,90 18,130 9 S200 4,216 10" fill="none" stroke="#FACC15" stroke-width="6" stroke-linecap="round"/></svg>
+  <h1>Ben Bilmem, Öğretmenim Bilir!</h1>
+  <p>Aradığınız sayfa burada değil. Kalemimiz bile bulamadı. Belki adres yanlış yazıldı ya da sayfa taşındı.</p>
+  <div class="nf-links">
+    <a class="btn primary lg" href="/">Ana Sayfaya Dön</a>
+    <a class="btn ghost lg" href="/index.html#sss">Sık Sorulanlar</a>
+  </div>
+  <p class="nf-more">Ortaokul için <a href="/ortaokul.html">buraya</a>, lise için <a href="/lise.html">buraya</a> bakabilirsiniz.
+    Sorunuz varsa <a href="https://wa.me/905339269617" rel="noopener">WhatsApp’tan yazın</a>.</p>
+</div></main>
+<script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){});});}</script>
+<a class="wa-float" href="https://wa.me/905339269617?text=Merhaba%2C%20Kur%C5%9Fun%20Kalem%20hakk%C4%B1nda%20bilgi%20almak%20istiyorum." rel="noopener" target="_blank" aria-label="WhatsApp’tan yazın"><svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path fill="#fff" d="M16 3a13 13 0 0 0-11.2 19.6L3 29l6.6-1.7A13 13 0 1 0 16 3zm0 23.6c-2 0-4-.5-5.7-1.6l-.4-.2-3.9 1 1-3.8-.3-.4A10.6 10.6 0 1 1 16 26.6zm5.8-7.9c-.3-.2-1.9-.9-2.2-1s-.5-.2-.7.2-.8 1-1 1.2-.4.2-.7 0a8.7 8.7 0 0 1-4.3-3.7c-.3-.6.3-.5.9-1.6.1-.2 0-.4 0-.5l-1-2.4c-.3-.6-.5-.5-.7-.5h-.6a1.2 1.2 0 0 0-.9.4 3.6 3.6 0 0 0-1.1 2.7 6.3 6.3 0 0 0 1.3 3.3 14.4 14.4 0 0 0 5.5 4.9c2 .9 2.8.9 3.8.8a3.2 3.2 0 0 0 2.1-1.5 2.6 2.6 0 0 0 .2-1.5c-.1-.1-.3-.2-.6-.4z"/></svg><span>WhatsApp’tan yazın</span></a>
+<script>
+(function(){
+  var g=document.getElementById('lgsGun');
+  if(g){var d=Math.ceil((new Date(2027,5,13)-new Date())/864e5); if(d>0) g.textContent=d; else {var s=g.closest('.duyuru-sayac'); if(s) s.hidden=true;}}
+  var b=document.getElementById('duyuru'); if(!b) return;
+  try{ if(sessionStorage.getItem('duyuruKapali')==='1') b.hidden=true; }catch(e){}
+  var x=b.querySelector('.duyuru-x'); if(x) x.addEventListener('click',function(){b.hidden=true; try{sessionStorage.setItem('duyuruKapali','1');}catch(e){}});
+})();
+</script>
+</body></html>
