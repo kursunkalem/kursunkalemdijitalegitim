@@ -319,6 +319,27 @@ CREATE TABLE IF NOT EXISTS coach_week_winners (
     weekly_solved INTEGER NOT NULL,
     decided_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS museum_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    grade TEXT,
+    subject TEXT,
+    topic TEXT,
+    wrong TEXT NOT NULL,
+    correct TEXT,
+    rule TEXT,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'bekliyor',
+    featured INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    published_at TEXT
+);
+CREATE TABLE IF NOT EXISTS museum_votes (
+    item_key TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (item_key, user_id)
+);
 """
 
 
@@ -331,7 +352,7 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
            "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
            "topic_levels", "level_history", "remember_tokens", "student_items", "coach_profiles", "coach_assignments", "coach_notes",
-           "coach_week_winners", "leads"]
+           "coach_week_winners", "leads", "museum_items", "museum_votes"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -1349,6 +1370,85 @@ def set_lead_status(lead_id: int, status: str) -> None:
 
 def delete_lead(lead_id: int) -> None:
     _x("DELETE FROM leads WHERE id = ?", (lead_id,))
+
+
+# ---------------- Yanlış Müzesi ----------------
+MUSEUM_DAILY_LIMIT = 5
+
+
+def museum_submit(user_id: int, grade: str, subject: str, wrong: str, note: str = "") -> int:
+    wrong = str(wrong or "").strip()
+    if len(wrong) < 5:
+        raise ValueError("Lütfen soruyu ve yaptığın yanlışı birkaç kelimeyle yaz.")
+    since = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
+    n = _q("SELECT COUNT(*) AS n FROM museum_items WHERE user_id = ? AND created_at >= ?", (user_id, since), one=True)
+    if n and int(n["n"]) >= MUSEUM_DAILY_LIMIT:
+        raise ValueError(f"Bugün en fazla {MUSEUM_DAILY_LIMIT} yanlış gönderebilirsin. Yarın yine bekleriz!")
+    return _insert_id(
+        "INSERT INTO museum_items (user_id, grade, subject, wrong, note, status, featured, created_at) "
+        "VALUES (?,?,?,?,?,'bekliyor',0,?)",
+        (user_id, str(grade or "")[:40], str(subject or "")[:40], wrong[:600], str(note or "").strip()[:400], _now()))
+
+
+def museum_add_direct(grade: str, subject: str, topic: str, wrong: str, correct: str, rule: str) -> int:
+    if not str(wrong or "").strip() or not str(correct or "").strip():
+        raise ValueError("Yanlış ve doğrusu boş olamaz.")
+    now = _now()
+    return _insert_id(
+        "INSERT INTO museum_items (user_id, grade, subject, topic, wrong, correct, rule, status, featured, created_at, published_at) "
+        "VALUES (NULL,?,?,?,?,?,?,'sergide',0,?,?)",
+        (str(grade or "")[:40], str(subject or "")[:40], str(topic or "")[:60], str(wrong).strip()[:600],
+         str(correct).strip()[:600], str(rule or "").strip()[:800], now, now))
+
+
+def museum_list(status: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+    if status:
+        return _q("SELECT * FROM museum_items WHERE status = ? ORDER BY COALESCE(published_at, created_at) DESC LIMIT ?", (status, limit))
+    return _q("SELECT * FROM museum_items ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def museum_user_items(user_id: int) -> List[Dict[str, Any]]:
+    return _q("SELECT * FROM museum_items WHERE user_id = ? ORDER BY id DESC LIMIT 50", (user_id,))
+
+
+def museum_publish(item_id: int, correct: str, rule: str, topic: str, subject: str, grade: str, wrong: str,
+                   featured: bool = False) -> None:
+    if not str(correct or "").strip():
+        raise ValueError("Doğrusunu yazmadan müzeye eklenemez.")
+    if featured:
+        _x("UPDATE museum_items SET featured = 0 WHERE featured = 1")
+    _x("UPDATE museum_items SET correct = ?, rule = ?, topic = ?, subject = ?, grade = ?, wrong = ?, status = 'sergide', "
+       "featured = ?, published_at = COALESCE(published_at, ?) WHERE id = ?",
+       (str(correct).strip()[:600], str(rule or "").strip()[:800], str(topic or "")[:60], str(subject or "")[:40],
+        str(grade or "")[:40], str(wrong or "").strip()[:600], 1 if featured else 0, _now(), item_id))
+
+
+def museum_set_featured(item_id: int) -> None:
+    _x("UPDATE museum_items SET featured = 0 WHERE featured = 1")
+    _x("UPDATE museum_items SET featured = 1 WHERE id = ? AND status = 'sergide'", (item_id,))
+
+
+def museum_set_status(item_id: int, status: str) -> None:
+    _x("UPDATE museum_items SET status = ?, featured = CASE WHEN ? = 'sergide' THEN featured ELSE 0 END WHERE id = ?",
+       (status, status, item_id))
+
+
+def museum_toggle_vote(item_key: str, user_id: int) -> bool:
+    """'Ben de yaptım' oyunu açar/kapatır; oy verilmiş durumdaysa True döner."""
+    have = _q("SELECT 1 AS v FROM museum_votes WHERE item_key = ? AND user_id = ?", (item_key, user_id), one=True)
+    if have:
+        _x("DELETE FROM museum_votes WHERE item_key = ? AND user_id = ?", (item_key, user_id))
+        return False
+    _x("INSERT INTO museum_votes (item_key, user_id, created_at) VALUES (?,?,?)", (item_key, user_id, _now()))
+    return True
+
+
+def museum_vote_counts() -> Dict[str, int]:
+    return {r["item_key"]: int(r["n"]) for r in _q("SELECT item_key, COUNT(*) AS n FROM museum_votes GROUP BY item_key")}
+
+
+def museum_user_votes(user_id: int) -> set:
+    return {r["item_key"] for r in _q("SELECT item_key FROM museum_votes WHERE user_id = ?", (user_id,))}
 
 
 def _winner_row(week: str) -> Optional[Dict[str, Any]]:
@@ -2394,6 +2494,16 @@ db = SimpleNamespace(
     list_leads=list_leads,
     set_lead_status=set_lead_status,
     delete_lead=delete_lead,
+    museum_submit=museum_submit,
+    museum_add_direct=museum_add_direct,
+    museum_list=museum_list,
+    museum_user_items=museum_user_items,
+    museum_publish=museum_publish,
+    museum_set_featured=museum_set_featured,
+    museum_set_status=museum_set_status,
+    museum_toggle_vote=museum_toggle_vote,
+    museum_vote_counts=museum_vote_counts,
+    museum_user_votes=museum_user_votes,
     recent_coach_winners=recent_coach_winners,
     save_lesson=save_lesson,
     get_lesson=get_lesson,
@@ -3471,18 +3581,19 @@ PAGES = [
     "Soru Havuzu",
     "Ekip Raporu",
     "Kayıtlar",
+    "Yanlış Müzesi",
 ]
 
 # Hangi rol hangi sayfaları görür
 ROLE_PAGES: Dict[str, List[str]] = {
     "ogrenci": [
         "Ana Sayfa", "Animasyonlu Ders", "Seviyem", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
-        "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
+        "Öğrenci Röntgeni", "Yanlış Müzesi", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
-    "veli": ["Ana Sayfa", "Veli Takip Paneli", "Öğrenci Röntgeni", "Paketler & Abonelik Vitrini", "Profilim & Rozetler"],
+    "veli": ["Ana Sayfa", "Veli Takip Paneli", "Öğrenci Röntgeni", "Yanlış Müzesi", "Paketler & Abonelik Vitrini", "Profilim & Rozetler"],
     "ogretmen": [
         "Ana Sayfa", "Soru & Redaksiyon Fabrikası", "Soru Bankam", "Animasyonlu Ders", "Sınıflarım", "Öğrenci Röntgeni",
-        "B2B Lisans & Kurum", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
+        "Yanlış Müzesi", "B2B Lisans & Kurum", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
 }
 
@@ -3646,6 +3757,10 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
         "Animasyonlu Ders Anlatımı",
         "Konu sahne sahne anlatılır: satırlar kalemle yazılır, anlatım sesli okunur, ders mini bir soruyla biter.",
     ),
+    "Yanlış Müzesi": (
+        "Yanlış Müzesi",
+        "Burada yanlışlar sergilenir, öğrenciler değil. Haftanın eseri, koleksiyon ve kendi yanlışını gönderme.",
+    ),
     "Profilim & Rozetler": (
         "Profilim, Seri & Rozetler",
         "Günlük hedefini ayarla, serini ve rozetlerini gör, veli bağlantı kodunu paylaş.",
@@ -3733,6 +3848,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
         ("Öğretmene Sor", "Öğretmenim Bilir", ":material/contact_support:"),
         ("Dijimentor", "Dijimentor", ":material/event_note:"),
         ("Öğrenci Röntgeni", "Öğrenci Röntgeni", ":material/monitor_heart:"),
+        ("Yanlış Müzesi", "Yanlış Müzesi", ":material/museum:"),
     ]),
     ("Okul & Veli", [
         ("Sınıflarım", "Sınıflarım", ":material/groups:"),
@@ -3762,7 +3878,81 @@ MODULE_CARDS: List[Tuple[str, str, str, str, str, str]] = [
     ("FC", "Fotoğrafla Çöz", "Sorunun fotoğrafını çek, ipucu al ya da adım adım çözümünü gör.", "Fotoğrafla Çöz", "#ECFEFF", "#0E7490"),
     ("ÖR", "Öğrenci Röntgeni", "Konu konu güçlü ve zayıf yönlerin net haritası.", "Öğrenci Röntgeni", "#F5F3FF", "#6D28D9"),
     ("VT", "Veli Takip", "Haftalık özet, ilerleme ve veli mesajları tek yerde.", "Veli Takip Paneli", "#FFF1F2", "#BE123C"),
+    ("YM", "Yanlış Müzesi", "Haftanın en öğretici yanlışı, doğrusu ve kuralıyla. Sen de yanlışını gönder.", "Yanlış Müzesi", "#FEF9C3", "#B45309"),
 ]
+
+
+# ---------------- Yanlış Müzesi: başlangıç koleksiyonu ve görünüm ----------------
+# (ders, sınıf, konu, yanlış, doğrusu, kural) — öğretmenlerin en sık karşılaştığı yanlışlar
+MUSEUM_SEED: List[Tuple[str, str, str, str, str, str]] = [
+    ("Matematik", "7-8. sınıf", "Üslü ifadeler", "−2² = 4", "−2² = −4",
+     "Üs yalnızca hemen önündeki sayıya uygulanır. (−2)² = 4, ama −2² = −(2²) = −4."),
+    ("Matematik", "5-6. sınıf", "Kesirler", "1/2 + 1/3 = 2/5", "1/2 + 1/3 = 5/6",
+     "Paydalar eşitlenmeden paylar toplanmaz: 3/6 + 2/6 = 5/6."),
+    ("Matematik", "8. sınıf", "Kareköklü ifadeler", "√9 + √16 = √25 = 5", "√9 + √16 = 3 + 4 = 7",
+     "Kareköklerin toplamı, toplamın kareköküne eşit değildir: √a + √b ≠ √(a + b)."),
+    ("Matematik", "8. sınıf", "Özdeşlikler", "(a + b)² = a² + b²", "(a + b)² = a² + 2ab + b²",
+     "Ortadaki 2ab terimi unutulmaz. Örnek: (2 + 3)² = 25, ama 2² + 3² = 13."),
+    ("Matematik", "Lise · TYT", "Yüzdeler", "%20 zam, sonra %20 indirim = ilk fiyat", "100 TL → 120 TL → 96 TL",
+     "İndirim, zamlı fiyat üzerinden hesaplanır. %20 zam ve %20 indirim fiyatı %4 düşürür."),
+    ("Matematik", "Lise · AYT", "Logaritma", "log(a + b) = log a + log b", "log(a · b) = log a + log b",
+     "Logaritma çarpımı toplama çevirir, toplamı değil."),
+    ("Türkçe", "5-8. sınıf", "Yazım", "Yalnış", "Yanlış",
+     "Kelime \"yanılmak\" fiilinden gelir: yanıl-ış → yanlış. Müzemizin adında bile var."),
+    ("Türkçe", "5-8. sınıf", "Yazım", "Herkez geldi.", "Herkes geldi.",
+     "\"Herkes\" kelimesi \"her\" ve \"kes\" (kişi) sözcüklerinden gelir; z ile değil s ile yazılır."),
+    ("Türkçe", "5-8. sınıf", "Bağlaç \"de\"", "Bende geleceğim.", "Ben de geleceğim.",
+     "Bağlaç olan de/da ayrı yazılır. Cümleden çıkarınca anlam bozulmuyorsa (Ben geleceğim.) bağlaçtır."),
+    ("Fen Bilimleri", "6-7. sınıf", "Kütle ve ağırlık", "Ay'da kütlem azalır.", "Ay'da ağırlığım azalır, kütlem değişmez.",
+     "Kütle madde miktarıdır, her yerde aynıdır. Ağırlık kütle çekim kuvvetine bağlıdır ve Ay'da daha azdır."),
+    ("Fen Bilimleri", "8. sınıf", "Mevsimler", "Yazın Dünya Güneş'e yakın olduğu için hava sıcaktır.",
+     "Mevsimler, Dünya'nın eksen eğikliği yüzünden oluşur.",
+     "Kuzey Yarım Küre'de yazın güneş ışınları daha dik gelir. Dünya Güneş'e en uzak konumuna temmuz başında ulaşır."),
+    ("İnkılap Tarihi", "8. sınıf", "Önemli tarihler", "Cumhuriyet 23 Nisan 1920'de ilan edildi.",
+     "23 Nisan 1920'de TBMM açıldı; Cumhuriyet 29 Ekim 1923'te ilan edildi.",
+     "Önce meclis açıldı, Cumhuriyet üç buçuk yıl sonra ilan edildi."),
+    ("İngilizce", "5-8. sınıf", "Geniş zaman", "She go to school.", "She goes to school.",
+     "Geniş zamanda he, she ve it ile fiile -s ya da -es eklenir."),
+    ("İngilizce", "5-12. sınıf", "Fiiller", "I am agree.", "I agree.",
+     "\"Agree\" zaten bir fiildir; önüne \"am\" gelmez."),
+    ("Fizik", "Lise · TYT", "Serbest düşme", "Ağır cisimler daha hızlı düşer.",
+     "Hava direnci yoksa bütün cisimler aynı ivmeyle düşer.",
+     "Yer çekimi ivmesi cismin kütlesine bağlı değildir. Günlük hayattaki fark hava direncinden gelir."),
+]
+MUSEUM_SUBJECTS = ["Matematik", "Türkçe", "Fen Bilimleri", "İnkılap Tarihi", "İngilizce", "Din Kültürü",
+                   "Fizik", "Kimya", "Biyoloji", "Edebiyat", "Tarih", "Coğrafya", "Diğer"]
+MUSEUM_GRADES = ["5. sınıf", "6. sınıf", "7. sınıf", "8. sınıf (LGS)", "9. sınıf", "10. sınıf", "11. sınıf",
+                 "12. sınıf (YKS)", "Mezun"]
+YM_CSS = """
+.ym-hero{background:#FACC15;border-radius:22px;padding:22px 24px;margin:.2rem 0 .8rem;color:#0F172A}
+.ym-hero .ym-kick{display:inline-block;background:#0F172A;color:#FACC15;font-weight:800;font-size:.75rem;letter-spacing:.05em;padding:5px 11px;border-radius:999px}
+.ym-hero h3{margin:.55rem 0 .2rem;font-size:1.35rem;color:#0F172A}
+.ym-hero .ym-sub{color:#422006;margin:0 0 .9rem;font-size:.95rem}
+.ym-eser{background:#fff;border-radius:18px;padding:18px 20px;box-shadow:0 5px 0 #0F172A;position:relative}
+.ym-ust{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.8rem;font-weight:700;margin-bottom:.6rem}
+.ym-ust .no{color:#B45309}.ym-ust .ders{color:#1D4ED8;background:#EFF6FF;padding:2px 10px;border-radius:999px}
+.ym-satir{display:flex;align-items:baseline;gap:12px;margin:.25rem 0;flex-wrap:wrap}
+.ym-satir small{width:64px;flex:none;font-weight:800;font-size:.8rem}
+.ym-y small{color:#B91C1C}.ym-d small{color:#15803D}
+.ym-y b{text-decoration:line-through;text-decoration-color:#DC2626;text-decoration-thickness:3px;color:#334155}
+.ym-d b{color:#1D4ED8}
+.ym-big .ym-satir b{font-size:1.7rem;line-height:1.2}
+.ym-kural{border-top:1px dashed #E2E8F0;margin-top:.7rem;padding-top:.6rem;color:#475569;font-size:.92rem}
+.ym-damga{position:absolute;right:16px;bottom:14px;border:3px solid #15803D;color:#15803D;font-weight:800;font-size:.72rem;padding:4px 8px;border-radius:7px;transform:rotate(-8deg)}
+.ym-oy{color:#422006;font-size:.88rem;margin:.6rem 0 0}
+.ym-kart{background:#fff;border:1.5px solid #E2E8F0;border-radius:16px;padding:14px 16px;box-shadow:0 3px 0 #E2E8F0;margin-bottom:.35rem}
+.ym-kart .ym-satir b{font-size:1rem}
+.ym-kart details{border-top:1px dashed #E2E8F0;margin-top:.5rem;padding-top:.4rem}
+.ym-kart summary{cursor:pointer;font-weight:700;font-size:.88rem;color:#0F172A}
+.ym-kart details p{margin:.3rem 0 0;color:#475569;font-size:.9rem}
+.ym-yeni{background:#DCFCE7;color:#15803D;border-radius:999px;padding:1px 8px;font-size:.72rem;margin-left:6px}
+.ym-durum{display:inline-block;border-radius:999px;padding:2px 10px;font-size:.78rem;font-weight:700}
+.ym-durum.bekliyor{background:#FEF3C7;color:#B45309}.ym-durum.sergide{background:#DCFCE7;color:#15803D}.ym-durum.reddedildi{background:#F1F5F9;color:#475569}
+html[data-theme=dark] .ym-eser,html[data-theme=dark] .ym-kart{background:#1B2640;border-color:#2B3A5C;box-shadow:none}
+html[data-theme=dark] .ym-y b{color:#CBD5E1}html[data-theme=dark] .ym-d b{color:#93C5FD}
+html[data-theme=dark] .ym-kural,html[data-theme=dark] .ym-kart details p{color:#CBD5E1}
+html[data-theme=dark] .ym-kart summary{color:#F1F5F9}
+"""
 
 # Modül kartlarındaki çizgi ikonlar (kısaltma -> SVG içi)
 _SVG = '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>'
@@ -3776,6 +3966,7 @@ MODULE_ICONS: Dict[str, str] = {
     "FC": _SVG.format('<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>'),
     "SE": _SVG.format('<path d="M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-4 2.5-5 .3 1.8 1.2 2.8 2.5 3.2C11.5 8.5 11 6 12 3z"/>'),
     "SO": _SVG.format('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M7 20h10M12 16v4M7 9h6M7 12h4"/>'),
+    "YM": _SVG.format('<path d="M3 10l9-6 9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>'),
 }
 
 # Eğlenceli tema açık/kapalı (False yaparsan sade görünüme döner)
@@ -10781,8 +10972,29 @@ def render_auth_screen() -> None:
             f'''<div class="ka-sol"><img src="{LOGO_DATA_URI}" alt=""/>
             <h1>{baslik}</h1><p>{alt}</p>
             <ul><li>Kart bilgisi gerekmez</li><li>Veli hesabı ücretsiz</li><li>5. sınıftan YKS’ye kadar</li></ul>
-            <a href="{APP_PUBLIC_URL}" target="_top">← Siteye dön</a></div>''',
+            <a class="kk-geri" href="{APP_PUBLIC_URL}" target="_blank" rel="noopener">← Siteye dön</a></div>''',
             unsafe_allow_html=True,
+        )
+        # Uygulama Streamlit'in kısıtlı çerçevesinde çalışır: "_top" bağlantısı tarayıcıca engellenir.
+        # Site (uygulama.html) içindeysek ona mesaj gönderip aynı sekmede siteye döneriz; değilsek yeni sekmede açarız.
+        try:
+            import streamlit.components.v1 as components
+            _geri_html = components.html
+        except Exception:
+            _geri_html = None
+        if _geri_html: _geri_html(
+            """<script>(function(){var P=window.parent,SITE=%s;
+            function ust(){try{var a=window.location.ancestorOrigins;return a&&a.length?a[a.length-1]:null}catch(e){return null}}
+            function bagla(){var el=P.document.querySelector('.ka-sol a.kk-geri');if(!el){setTimeout(bagla,300);return}
+              if(el.dataset.kk)return;el.dataset.kk='1';
+              el.addEventListener('click',function(e){var top=ust();
+                if(top===SITE){e.preventDefault();try{window.top.postMessage({kk:'siteye-don'},SITE)}catch(x){}return}
+                if(top===null){e.preventDefault();var ok=false;window.addEventListener('message',function(m){if(m.data&&m.data.kk==='tamam')ok=true});
+                  try{window.top.postMessage({kk:'siteye-don'},'*')}catch(x){}
+                  setTimeout(function(){if(!ok)window.open(el.href,'_blank','noopener')},500)}
+              });}
+            bagla();})();</script>""" % json.dumps(APP_PUBLIC_URL),
+            height=0,
         )
     with sag:
         with st.container(key="ka_kart"):
@@ -14839,6 +15051,191 @@ elif current_page == "Kayıtlar":
                                    else "Hesap anonimleştirildi: kişisel veriler silindi, ödeme kayıtları isimsiz kaldı.")
                     except ValueError as exc:
                         st.error(str(exc))
+
+elif current_page == "Yanlış Müzesi":
+    _ym_kurator = is_team_admin(USER) or is_solver(USER)
+    st.markdown(f"<style>{YM_CSS}</style>", unsafe_allow_html=True)
+    _e = html.escape
+    try:
+        _ym_db = sorted(db.museum_list("sergide", 400), key=lambda r: r.get("published_at") or r.get("created_at") or "")
+        _ym_oy = db.museum_vote_counts()
+        _ym_benim = db.museum_user_votes(USER["id"])
+    except Exception as exc:
+        _ym_db, _ym_oy, _ym_benim = [], {}, set()
+        st.warning(f"Müze verileri şu an yüklenemedi: {exc}")
+    _ym_items: List[Dict[str, Any]] = [
+        {"key": f"seed-{i + 1}", "no": i + 1, "subject": d, "grade": g, "topic": t, "wrong": w, "correct": c,
+         "rule": k, "featured": 0, "yeni": False}
+        for i, (d, g, t, w, c, k) in enumerate(MUSEUM_SEED)
+    ]
+    for j, r in enumerate(_ym_db):
+        _ym_items.append({"key": f"db-{r['id']}", "no": len(MUSEUM_SEED) + j + 1, "subject": r.get("subject") or "Diğer",
+                          "grade": r.get("grade") or "", "topic": r.get("topic") or "", "wrong": r["wrong"],
+                          "correct": r.get("correct") or "", "rule": r.get("rule") or "",
+                          "featured": int(r.get("featured") or 0), "yeni": True})
+    _ym_items.sort(key=lambda it: -it["no"])
+    _ym_hafta = next((it for it in _ym_items if it["featured"]), None) or next(it for it in _ym_items if it["key"] == "seed-1")
+
+    def _ym_satirlar(it: Dict[str, Any]) -> str:
+        return (f'<div class="ym-satir ym-y"><small>Yanlış</small><b>{_e(it["wrong"])}</b></div>'
+                f'<div class="ym-satir ym-d"><small>Doğrusu</small><b>{_e(it["correct"])}</b></div>')
+
+    def _ym_ust(it: Dict[str, Any]) -> str:
+        ek = " · ".join(x for x in (it["subject"], it["topic"]) if x)
+        yeni = '<span class="ym-yeni">Öğrenci gönderdi</span>' if it["yeni"] else ""
+        return (f'<div class="ym-ust"><span class="no">Eser #{it["no"]}{" · " + _e(it["grade"]) if it["grade"] else ""}{yeni}</span>'
+                f'<span class="ders">{_e(ek)}</span></div>')
+
+    _n_hafta = _ym_oy.get(_ym_hafta["key"], 0)
+    st.markdown(
+        f'''<div class="ym-hero"><span class="ym-kick">BU HAFTANIN ESERİ</span>
+        <h3>Burada yanlışlar sergilenir, öğrenciler değil.</h3>
+        <p class="ym-sub">Her hafta en öğretici yanlışlardan birini doğrusu ve kuralıyla sergiliyoruz. Hatadan korkmayan daha hızlı öğrenir.</p>
+        <div class="ym-eser ym-big">{_ym_ust(_ym_hafta)}{_ym_satirlar(_ym_hafta)}
+        <div class="ym-kural"><b>Kural:</b> {_e(_ym_hafta["rule"])}</div><span class="ym-damga">MÜZEYE EKLENDİ</span></div>
+        <p class="ym-oy">{_n_hafta} kişi bu yanlışı kendisinin de yaptığını söyledi.</p></div>''',
+        unsafe_allow_html=True,
+    )
+    _hb = _ym_hafta["key"] in _ym_benim
+    if st.button("Vazgeçtim, yapmamışım" if _hb else "Ben de bu yanlışı yaptım", key="ym_vote_hafta",
+                 icon=":material/undo:" if _hb else ":material/front_hand:"):
+        db.museum_toggle_vote(_ym_hafta["key"], USER["id"])
+        st.rerun()
+
+    _ym_sekmeler = ["Koleksiyon", "Yanlışını gönder", "Gönderilerim"]
+    _ym_bekleyen: List[Dict[str, Any]] = []
+    if _ym_kurator:
+        try:
+            _ym_bekleyen = db.museum_list("bekliyor", 200)
+        except Exception:
+            _ym_bekleyen = []
+        _ym_sekmeler.append(f"Küratör Masası ({len(_ym_bekleyen)})")
+    _tabs = st.tabs(_ym_sekmeler)
+
+    with _tabs[0]:
+        _dersler = ["Tümü"] + sorted({it["subject"] for it in _ym_items})
+        _sec = st.segmented_control("Ders", _dersler, default="Tümü", key="ym_filtre", label_visibility="collapsed") or "Tümü"
+        _liste = [it for it in _ym_items if _sec == "Tümü" or it["subject"] == _sec]
+        st.caption(f"{len(_liste)} eser sergileniyor")
+        for i in range(0, len(_liste), 3):
+            cols = st.columns(3)
+            for col, it in zip(cols, _liste[i:i + 3]):
+                with col:
+                    kural = f'<details><summary>Kuralı göster</summary><p>{_e(it["rule"])}</p></details>' if it["rule"] else ""
+                    st.markdown(f'<div class="ym-kart">{_ym_ust(it)}{_ym_satirlar(it)}{kural}</div>', unsafe_allow_html=True)
+                    _var = it["key"] in _ym_benim
+                    if st.button(f'{"✓ " if _var else ""}Ben de yaptım · {_ym_oy.get(it["key"], 0)}', key=f'ym_v_{it["key"]}',
+                                 width="stretch", type="secondary"):
+                        db.museum_toggle_vote(it["key"], USER["id"])
+                        st.rerun()
+
+    with _tabs[1]:
+        st.markdown("Gönderdiğin yanlış seçilirse doğrusu ve kuralı yazılarak **ismin olmadan** müzede sergilenir. "
+                    "Ayın en öğretici yanlışını gönderen küçük bir hediye kazanır.")
+        _ug = str(USER.get("grade") or "").lower()
+        _gi = next((i for i, g in enumerate(MUSEUM_GRADES) if g.split(" ")[0] and _ug.startswith(g.split(" ")[0])), 3)
+        with st.form("ym_form", clear_on_submit=True):
+            f1, f2 = st.columns(2)
+            ym_sinif = f1.selectbox("Sınıf", MUSEUM_GRADES, index=_gi)
+            ym_ders = f2.selectbox("Ders", MUSEUM_SUBJECTS)
+            ym_yanlis = st.text_area("Yanlışın ne?", placeholder="Soruyu ve senin cevabını kısaca yaz. Örn: 3/4 + 1/4 = 4/8 yazdım.",
+                                     max_chars=600)
+            ym_not = st.text_input("Doğrusunu biliyorsan yaz (isteğe bağlı)", max_chars=400)
+            ym_onay = st.checkbox("Velimin haberi var; yanlışım ismim olmadan sergilenebilir." if ROLE == "ogrenci"
+                                  else "Bu yanlış isim olmadan sergilenebilir.")
+            st.caption("Adını, okulunu ya da yüzünü gösteren bir bilgi yazma; müzede isim kullanılmaz.")
+            if st.form_submit_button("Müzeye gönder", type="primary", icon=":material/send:"):
+                if not ym_onay:
+                    st.error("Göndermeden önce onay kutusunu işaretle.")
+                else:
+                    try:
+                        db.museum_submit(USER["id"], ym_sinif, ym_ders, ym_yanlis, ym_not)
+                        record_activity("Yanlış Müzesi", "Yanlış gönderildi")
+                        st.success("Yanlışın müzeye ulaştı! Öğretmenlerimiz inceleyecek; durumunu Gönderilerim sekmesinden takip edebilirsin.")
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    except Exception as exc:
+                        st.error(f"Gönderilemedi: {exc}")
+
+    with _tabs[2]:
+        try:
+            _benim = db.museum_user_items(USER["id"])
+        except Exception:
+            _benim = []
+        if not _benim:
+            st.info("Henüz yanlış göndermedin. İlk yanlışını Yanlışını gönder sekmesinden gönderebilirsin.")
+        _dz = {"bekliyor": "İnceleniyor", "sergide": "Müzede sergileniyor 🎉", "reddedildi": "Bu sefer seçilmedi"}
+        for r in _benim:
+            with st.container(border=True):
+                st.markdown(f'<span class="ym-durum {_e(r["status"])}">{_dz.get(r["status"], r["status"])}</span> '
+                            f'<small>{_e(r.get("subject") or "")} · {_e(r.get("grade") or "")} · {_e(str(r["created_at"])[:10])}</small>',
+                            unsafe_allow_html=True)
+                st.markdown(f"**Yanlışın:** {_e(r['wrong'])}")
+                if r["status"] == "sergide" and r.get("correct"):
+                    st.markdown(f"**Doğrusu:** {_e(r['correct'])}")
+                    if r.get("rule"):
+                        st.caption(f"Kural: {r['rule']}")
+
+    if _ym_kurator:
+        with _tabs[3]:
+            st.caption("Gelen yanlışları incele, doğrusunu ve kuralını yaz, müzeye ekle. Haftanın eseri ana kartta görünür.")
+            if not _ym_bekleyen:
+                st.success("Bekleyen yanlış yok.")
+            for r in _ym_bekleyen:
+                rid = r["id"]
+                with st.container(border=True):
+                    st.markdown(f'**#{rid}** · {_e(r.get("grade") or "")} · {_e(r.get("subject") or "")} · {_e(str(r["created_at"])[:16])}')
+                    if r.get("note"):
+                        st.caption(f"Öğrencinin notu: {r['note']}")
+                    k1, k2 = st.columns(2)
+                    w_ = k1.text_area("Yanlış (sergide görünecek hali)", value=r["wrong"], key=f"ymk_w_{rid}", height=90)
+                    c_ = k2.text_area("Doğrusu", value=r.get("note") or "", key=f"ymk_c_{rid}", height=90)
+                    k3, k4, k5 = st.columns(3)
+                    d_ = k3.selectbox("Ders", MUSEUM_SUBJECTS, key=f"ymk_d_{rid}",
+                                      index=MUSEUM_SUBJECTS.index(r["subject"]) if r.get("subject") in MUSEUM_SUBJECTS else len(MUSEUM_SUBJECTS) - 1)
+                    t_ = k4.text_input("Konu", key=f"ymk_t_{rid}")
+                    g_ = k5.text_input("Sınıf", value=r.get("grade") or "", key=f"ymk_g_{rid}")
+                    rule_ = st.text_input("Kural (kısa ve akılda kalıcı)", key=f"ymk_r_{rid}")
+                    b1, b2, b3 = st.columns(3)
+                    try:
+                        if b1.button("Müzeye ekle", key=f"ymk_ok_{rid}", type="primary", width="stretch"):
+                            db.museum_publish(rid, c_, rule_, t_, d_, g_, w_, featured=False)
+                            st.rerun()
+                        if b2.button("Haftanın eseri yap", key=f"ymk_ft_{rid}", width="stretch"):
+                            db.museum_publish(rid, c_, rule_, t_, d_, g_, w_, featured=True)
+                            st.rerun()
+                    except ValueError as exc:
+                        st.error(str(exc))
+                    if b3.button("Reddet", key=f"ymk_no_{rid}", width="stretch"):
+                        db.museum_set_status(rid, "reddedildi")
+                        st.rerun()
+            with st.expander("Sergideki öğrenci eserleri", icon=":material/museum:"):
+                if not _ym_db:
+                    st.caption("Henüz sergiye eklenmiş öğrenci eseri yok.")
+                for r in reversed(_ym_db):
+                    e1, e2, e3 = st.columns([3, 1, 1], vertical_alignment="center")
+                    e1.markdown(f'{"⭐ " if r.get("featured") else ""}**#{r["id"]}** {_e(r["wrong"])} → {_e(r.get("correct") or "")}')
+                    if not r.get("featured") and e2.button("Haftanın eseri", key=f"yms_ft_{r['id']}", width="stretch"):
+                        db.museum_set_featured(r["id"])
+                        st.rerun()
+                    if e3.button("Kaldır", key=f"yms_rm_{r['id']}", width="stretch"):
+                        db.museum_set_status(r["id"], "reddedildi")
+                        st.rerun()
+            with st.expander("Doğrudan eser ekle", icon=":material/add:"):
+                with st.form("ym_direkt", clear_on_submit=True):
+                    a1, a2, a3 = st.columns(3)
+                    dd = a1.selectbox("Ders", MUSEUM_SUBJECTS, key="ymd_d")
+                    dt = a2.text_input("Konu", key="ymd_t")
+                    dg = a3.text_input("Sınıf", key="ymd_g", placeholder="Örn: 8. sınıf")
+                    dw = st.text_input("Yanlış", key="ymd_w")
+                    dc = st.text_input("Doğrusu", key="ymd_c")
+                    dr = st.text_input("Kural", key="ymd_r")
+                    if st.form_submit_button("Müzeye ekle", type="primary"):
+                        try:
+                            db.museum_add_direct(dg, dd, dt, dw, dc, dr)
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
 
 elif current_page == "Profilim & Rozetler":
     pf_l, pf_r = st.columns([1, 1], gap="large")
