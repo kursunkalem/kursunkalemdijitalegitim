@@ -340,6 +340,15 @@ CREATE TABLE IF NOT EXISTS museum_votes (
     created_at TEXT NOT NULL,
     PRIMARY KEY (item_key, user_id)
 );
+CREATE TABLE IF NOT EXISTS package_grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    plan TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'acik',
+    granted_by INTEGER,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -352,7 +361,7 @@ _TABLES = ["users", "user_state", "activity_days", "exam_results", "badges", "cl
            "bank_questions", "teacher_profiles", "password_resets", "help_requests", "help_images",
            "help_credit_ledger", "user_prefs", "lessons", "lesson_videos", "class_lessons",
            "topic_levels", "level_history", "remember_tokens", "student_items", "coach_profiles", "coach_assignments", "coach_notes",
-           "coach_week_winners", "leads", "museum_items", "museum_votes"]
+           "coach_week_winners", "leads", "museum_items", "museum_votes", "package_grants"]
 
 # Var olan veritabanlarına sonradan eklenen sütunlar: (tablo, sütun, tür)
 _MIGRATIONS = [("assignments", "video_url", "TEXT"),
@@ -1700,7 +1709,8 @@ def delete_account(user_id: int, by_admin_id: int) -> str:
                        ("level_history", "user_id"), ("student_items", "student_id"), ("student_items", "from_id"),
                        ("coach_profiles", "user_id"), ("coach_assignments", "student_id"), ("coach_notes", "student_id"),
                        ("coach_notes", "coach_id"), ("classes", "teacher_id"), ("bank_questions", "teacher_id"),
-                       ("remember_tokens", "user_id"), ("coach_week_winners", "coach_id"), ("coach_week_winners", "student_id")):
+                       ("remember_tokens", "user_id"), ("coach_week_winners", "coach_id"), ("coach_week_winners", "student_id"),
+                       ("package_grants", "user_id")):
         _x(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
     _x("UPDATE users SET name = ?, email = ?, pw_hash = ?, grade = NULL, link_code = NULL, parent_of = NULL WHERE id = ?",
        ("Silinmiş kullanıcı", f"silindi-{user_id}{DELETED_EMAIL_DOMAIN}", "silindi$" + secrets.token_hex(16), user_id))
@@ -2421,6 +2431,23 @@ def report_already_sent(user_id: int, week: str) -> bool:
     return _q("SELECT 1 FROM report_log WHERE user_id = ? AND week = ?", (user_id, week), one=True) is not None
 
 
+def grant_package(user_id: int, plan: Dict[str, Any], ends_at: str, by_id: int) -> int:
+    """Yöneticinin elle açtığı paket (ör. havale ile ödeme). Öğrencinin oturumu bunu kendiliğinden alır."""
+    return _insert_id("INSERT INTO package_grants (user_id, plan, ends_at, status, granted_by, created_at) VALUES (?,?,?,'acik',?,?)",
+                      (user_id, json.dumps(plan, ensure_ascii=False), ends_at, by_id, _now()))
+
+
+def open_grants(user_id: int) -> List[Dict[str, Any]]:
+    """Açık ve süresi dolmamış paketler, en yenisi önce."""
+    rows = _q("SELECT id, plan, ends_at, created_at FROM package_grants WHERE user_id = ? AND status = 'acik' AND ends_at >= ? "
+              "ORDER BY id DESC", (user_id, _now()))
+    return [{**x, "plan": json.loads(x["plan"])} for x in rows]
+
+
+def close_grant(grant_id: int) -> None:
+    _x("UPDATE package_grants SET status = 'kapali' WHERE id = ?", (grant_id,))
+
+
 def linked_parent_count(student_id: int) -> int:
     row = _q("SELECT COUNT(*) AS n FROM users WHERE role = 'veli' AND parent_of = ?", (student_id,), one=True)
     return int(row["n"]) if row else 0
@@ -2432,6 +2459,9 @@ def log_report_sent(user_id: int, week: str) -> None:
 
 db = SimpleNamespace(
     linked_parent_count=linked_parent_count,
+    grant_package=grant_package,
+    open_grants=open_grants,
+    close_grant=close_grant,
     BANK_STATUSES=BANK_STATUSES,
     DB_PATH=DB_PATH,
     GENERATED_EMAIL_DOMAIN=GENERATED_EMAIL_DOMAIN,
@@ -3570,6 +3600,7 @@ INSTALLMENT_NOTE = ""
 PAGES = [
     "Ana Sayfa",
     "Animasyonlu Ders",
+    "Teneffüs",
     "Seviyem",
     "Koç Paneli",
     "Soru & Redaksiyon Fabrikası",
@@ -3593,7 +3624,7 @@ PAGES = [
 # Hangi rol hangi sayfaları görür
 ROLE_PAGES: Dict[str, List[str]] = {
     "ogrenci": [
-        "Ana Sayfa", "Animasyonlu Ders", "Seviyem", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
+        "Ana Sayfa", "Animasyonlu Ders", "Teneffüs", "Seviyem", "Soru & Redaksiyon Fabrikası", "Öğrenci Portalı & Çözüm", "Fotoğrafla Çöz", "Öğretmene Sor", "Dijimentor",
         "Öğrenci Röntgeni", "Yanlış Müzesi", "Paketler & Abonelik Vitrini", "Profilim & Rozetler",
     ],
     "veli": ["Ana Sayfa", "Veli Takip Paneli", "Öğrenci Röntgeni", "Yanlış Müzesi", "Paketler & Abonelik Vitrini", "Profilim & Rozetler"],
@@ -3771,6 +3802,7 @@ PAGE_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
         "Profilim, Seri & Rozetler",
         "Günlük hedefini ayarla, serini ve rozetlerini gör, veli bağlantı kodunu paylaş.",
     ),
+    "Teneffüs": ("Teneffüs Oyunları", "Konuyu oynayarak pekiştir, sonra derse dön."),
     "Paketler & Abonelik Vitrini": (
         "Abonelik Paketleri & Ofis Çantası",
         "Öğrenci, 2027 YKS, Veli ve Kurumsal paketleri çantanıza ekleyin, kotaları yönetin ve iyzico planını inceleyin.",
@@ -3846,6 +3878,7 @@ NAV_GROUPS: List[Tuple[Optional[str], List[Tuple[str, str, str]]]] = [
     (None, [("Ana Sayfa", "Ana Sayfa", ":material/home:")]),
     ("Modüller", [
         ("Animasyonlu Ders", "Animasyonlu Ders", ":material/smart_display:"),
+        ("Teneffüs", "Teneffüs Oyunları", ":material/sports_esports:"),
         ("Seviyem", "Seviyem & Koçum", ":material/insights:"),
         ("Soru & Redaksiyon Fabrikası", "Soru & Redaksiyon", ":material/edit_note:"),
         ("Soru Bankam", "Soru Bankam", ":material/inventory_2:"),
@@ -4965,6 +4998,38 @@ a.kk-site-link:hover { background: rgba(37, 99, 235, 0.1); }
 .kk-prog-ikon { display: flex; width: 2.8rem; height: 2.8rem; border-radius: 12px; align-items: center; justify-content: center; font-size: 1.35rem; }
 .kk-prog-fiyat { font-size: 1.3rem; font-weight: 800; color: #1D4ED8; margin-bottom: 0.5rem; min-height: 2.9rem; }
 .kk-prog-fiyat span { font-size: 0.8rem; font-weight: 600; color: #64748B; }
+.kk-hero { display: flex; align-items: center; justify-content: space-between; gap: 1rem; background: var(--b); color: var(--y); border: 3px solid #0F172A;
+  border-radius: 24px; box-shadow: 7px 7px 0 #0F172A; padding: 1.5rem 1.8rem; margin: 0 0.5rem 2rem 0; position: relative; overflow: hidden; }
+.kk-hero::before { content: ""; position: absolute; inset: 0; opacity: 0.13; background-image: linear-gradient(currentColor 1px, transparent 1px), linear-gradient(90deg, currentColor 1px, transparent 1px); background-size: 24px 24px; }
+.kk-hero-yazi { position: relative; min-width: 0; }
+.kk-hero-yazi > span { display: inline-block; background: #FACC15; color: #0F172A; border: 2px solid #0F172A; border-radius: 999px; padding: 0.2rem 0.85rem; font-weight: 800; font-size: 0.92rem; transform: rotate(-2deg); }
+.kk-hero[style*="FACC15"] .kk-hero-yazi > span { background: #FFFFFF; }
+.stApp .kk-hero .kk-hero-bas { color: var(--y) !important; font-family: 'Baloo 2', 'Plus Jakarta Sans', sans-serif !important; font-weight: 800; font-size: clamp(1.8rem, 3.6vw, 2.9rem); line-height: 1.1; margin: 0.6rem 0 0.3rem; padding: 0; }
+.stApp .kk-hero p { color: var(--y); font-size: 1.05rem; margin: 0; opacity: 0.95; }
+.kk-hero-res { position: relative; flex: 0 0 210px; height: 130px; }
+.kk-hero-res img { position: absolute; right: 34px; top: 6px; width: 112px; height: 112px; border-radius: 26px; border: 3px solid #0F172A; }
+.kk-hero-res i { position: absolute; font-style: normal; font-weight: 800; font-size: 1.15rem; background: #FFFFFF; color: #0F172A; border: 2px solid #0F172A; border-radius: 10px; padding: 0.1rem 0.5rem; z-index: 1; }
+.kk-hero-res i:nth-child(1) { left: 0; top: 4px; transform: rotate(-9deg); } .kk-hero-res i:nth-child(2) { right: 0; top: 34px; transform: rotate(9deg); } .kk-hero-res i:nth-child(3) { left: 14px; bottom: 6px; transform: rotate(6deg); }
+.kk-kapak { height: 118px; border-radius: 12px; border: 2px solid #0F172A; display: flex; align-items: center; justify-content: center; font-size: 3.4rem; line-height: 1; }
+.kk-kapak.video { position: relative; height: 150px; color: #FFFFFF; gap: 0.8rem; padding: 0 1rem; }
+.kk-kapak.video img { width: 58px; height: 58px; border-radius: 14px; border: 2px solid #0F172A; }
+.kk-kapak.video strong { font-family: 'Baloo 2', 'Plus Jakarta Sans', sans-serif; font-size: 1.45rem; line-height: 1.15; color: #FFFFFF; }
+.kk-kapak.video em { position: absolute; right: 8px; bottom: 8px; font-style: normal; font-size: 0.78rem; font-weight: 700; background: #0F172A; color: #FFFFFF; border-radius: 6px; padding: 0.1rem 0.45rem; }
+.kk-icerik small { display: block; color: #475569; font-weight: 700; font-size: 0.78rem; margin-top: 0.6rem; }
+.kk-icerik b { display: block; font-size: 1.05rem; color: #0F172A; } .kk-icerik p { margin: 0.1rem 0 0.5rem; font-size: 0.88rem; color: #475569; line-height: 1.4; min-height: 2.5rem; }
+.kk-secbas { font-weight: 700; color: #0F172A; margin: 0 0 0.3rem; }
+@media (prefers-reduced-motion: no-preference) { .kk-hero-res img { animation: kkSallan 3s ease-in-out infinite alternate; transform-origin: 50% 90%; }
+  [class*="st-key-card_oy_"], [class*="st-key-card_hd_"] { transition: transform .15s ease; } [class*="st-key-card_oy_"]:hover, [class*="st-key-card_hd_"]:hover { transform: translateY(-4px) rotate(-.6deg); } }
+@keyframes kkSallan { from { transform: rotate(-5deg); } to { transform: rotate(5deg); } }
+@media (max-width: 640px) { .kk-hero { padding: 1.1rem 1.1rem; border-radius: 18px; } .kk-hero-res { flex-basis: 74px; height: 74px; } .kk-hero-res i { display: none; }
+  .kk-hero-res img { right: 0; top: 0; width: 68px; height: 68px; border-radius: 16px; } .kk-kapak { height: 88px; font-size: 2.6rem; } .kk-icerik p { min-height: 0; }
+  .stApp [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card_hd_"]) > [data-testid="stColumn"],
+  .stApp [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card_sp_"]) > [data-testid="stColumn"] { width: 100% !important; flex: 1 1 100% !important; min-width: 100% !important; } }
+.kk-sp { position: relative; padding-top: 0.3rem; }
+.kk-sp b { display: block; font-size: 1.15rem; color: #0F172A; padding-right: 6.2rem; } .kk-sp small { display: block; color: #64748B; margin: 0.15rem 0 0.6rem; }
+.kk-sp-rozet { position: absolute; right: 0; top: 0.2rem; background: #FACC15; color: #0F172A; font-size: 0.74rem; font-weight: 800; border-radius: 999px; padding: 0.2rem 0.65rem; }
+.kk-sp .kk-prog-fiyat { font-size: 1.5rem; min-height: 0; } .kk-sp ul { list-style: none; margin: 0 0 0.8rem; padding: 0; }
+.kk-sp li { font-size: 0.9rem; color: #334155; margin: 0 0 0.35rem; padding-left: 1.4rem; position: relative; } .kk-sp li::before { content: "✓"; position: absolute; left: 0; color: #16A34A; font-weight: 800; }
 .kk-gorecek { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.9rem; margin-top: 0.8rem; }
 .kk-gorecek div { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; padding: 0.9rem 1rem; }
 .kk-gorecek b { color: #0F172A; } .kk-gorecek p { margin: 0.25rem 0 0; font-size: 0.88rem; color: #475569; }
@@ -6771,8 +6836,35 @@ def render_countdown_boxes(target: datetime) -> None:
         )
 
 
+# Öğrenci sayfalarının renkli karşılama şeridi: (zemin, yazı rengi, el yazısı söz, karalamalar)
+PAGE_HERO: Dict[str, Tuple[str, str, str, str]] = {
+    "Animasyonlu Ders": ("#1D4ED8", "#FFFFFF", "Tahta canlansın!", "√49 ▶ 2⁵"),
+    "Teneffüs": ("#FACC15", "#0F172A", "Zil çaldı!", "🎲 🍕 🚂"),
+    "Seviyem": ("#7C3AED", "#FFFFFF", "Bakalım neredesin?", "6/6 ★ ↗"),
+    "Soru & Redaksiyon Fabrikası": ("#0E7490", "#FFFFFF", "Bir soru daha!", "A B C D"),
+    "Öğrenci Portalı & Çözüm": ("#DC2626", "#FFFFFF", "Süre başladı!", "⏱ ✓ ✓"),
+    "Fotoğrafla Çöz": ("#0F766E", "#FFFFFF", "Çek, gönder, öğren!", "📷 ? !"),
+    "Öğretmene Sor": ("#EA580C", "#FFFFFF", "Ben bilmem, öğretmenim bilir!", "? ✎ !"),
+    "Dijimentor": ("#15803D", "#FFFFFF", "Bugün ne çalışsam? bitti!", "Pzt ✓ Sal"),
+    "Öğrenci Röntgeni": ("#1E3A8A", "#FFFFFF", "İçini görelim!", "%80 ↗ ✓"),
+    "Yanlış Müzesi": ("#BE185D", "#FFFFFF", "Yanlıştan korkma!", "✗ → ✓"),
+    "Profilim & Rozetler": ("#B45309", "#FFFFFF", "Bunlar senin!", "🏅 ★ 🔥"),
+    "Paketler & Abonelik Vitrini": ("#1D4ED8", "#FFFFFF", "Hangisi sana göre?", "✓ ✓ ✓"),
+}
+
+
+def hero_html(title: str, desc: str, bg: str, fg: str, soz: str, karalama: str, title_is_html: bool = False) -> str:
+    marks = "".join(f"<i>{html.escape(x)}</i>" for x in karalama.split(" ")[:3])
+    baslik = title if title_is_html else html.escape(title)
+    return (f'<div class="kk-hero" style="--b:{bg};--y:{fg}"><div class="kk-hero-yazi"><span>{html.escape(soz)}</span><div class="kk-hero-bas" role="heading" aria-level="1">{baslik}</div>'
+            f'<p>{html.escape(desc)}</p></div><div class="kk-hero-res" aria-hidden="true">{marks}<img src="{LOGO_DATA_URI}" alt=""/></div></div>')
+
+
 def render_page_strip(page_name: str) -> None:
     title, desc = PAGE_DESCRIPTIONS.get(page_name, (page_name, "Kurşun Kalem Dijital Okul 2027 çalışma alanı."))
+    if FUN_ACTIVE and page_name in PAGE_HERO:
+        st.markdown(hero_html(title, desc, *PAGE_HERO[page_name]), unsafe_allow_html=True)
+        return
     st.markdown(
         f"""
         <div class="kp-page-strip">
@@ -11065,9 +11157,10 @@ if _pending_pkg:
     _pt = next((t for t in SUBSCRIPTION_TIERS if t["id"] == _pending_pkg), None)
     _ph = next((pk for pk in HELP_PACKS if pk["id"] == _pending_pkg), None)
     if _pt and "Paketler & Abonelik Vitrini" in ALLOWED_PAGES:
-        cb_add_tier_to_bag(_pt["id"])
         st.session_state.active_page = "Paketler & Abonelik Vitrini"
-        st.toast(f"{_pt['name']} çantanıza eklendi. Aşağıdan ödemeye geçebilirsiniz.", icon="🎒")
+        if ROLE == "ogretmen":
+          cb_add_tier_to_bag(_pt["id"])
+          st.toast(f"{_pt['name']} çantanıza eklendi. Aşağıdan ödemeye geçebilirsiniz.", icon="🎒")
     elif _ph and "Öğretmene Sor" in ALLOWED_PAGES:
         st.session_state["help_pack_sel"] = _ph["id"]
         st.session_state.active_page = "Öğretmene Sor"
@@ -11178,7 +11271,167 @@ def refresh_live_stats() -> Optional[int]:
     return int(target)
 
 
+# Tanıtım sitesindeki dijital paketler (fiyatlar.html ile AYNI tutulmalı). kota: aylık yapay zekâ soru / Dijimentor hakkı
+_OZ_LGS = ["Animasyonlu video ders anlatımları", "Öğretmen onaylı sorular ve LGS denemeleri", "Hata defteri ve tekrar testleri",
+           "Her hafta veliye gelişim raporu"]
+_OZ_YKS = ["Animasyonlu video ders anlatımları", "Öğretmen onaylı soru bankası ve denemeler", "Dijimentor haftalık çalışma planı",
+           "Hata defteri ve tekrar testleri", "Her hafta veliye gelişim raporu"]
+_KOC = ["Sınava kadar her hafta koç görüşmesi", "Ayda 2 birebir online etüt (20 dk)"]
+SITE_PAKETLER: List[Dict[str, Any]] = [
+    {"grup": "5–7. Sınıf", "ad": "5–7. Sınıf Tüm Dersler", "alt": "Okulla aynı adımda", "fiyat": 2990, "bitis": "2027-06-25", "cozum": 20, "oz": _OZ_LGS},
+    {"grup": "8. Sınıf · LGS", "ad": "LGS Tüm Dersler", "alt": "8. sınıf, tüm LGS dersleri", "fiyat": 3990, "bitis": "2027-06-13", "cozum": 40, "oz": _OZ_LGS, "rozet": "Önerimiz"},
+    {"grup": "8. Sınıf · LGS", "ad": "LGS + Koçluk", "alt": "Koç öğretmenle LGS’ye kadar", "fiyat": 17900, "bitis": "2027-06-13", "cozum": 60, "oz": _OZ_LGS, "koc": True, "rozet": "En kapsamlı"},
+    {"grup": "8. Sınıf · LGS", "ad": "LGS Tek Ders", "alt": "8. sınıf, bir ders", "fiyat": 2490, "bitis": "2027-06-13", "cozum": 15, "oz": _OZ_LGS},
+    {"grup": "Lise · YKS", "ad": "TYT Tüm Dersler", "alt": "TYT’nin tüm dersleri", "fiyat": 4490, "bitis": "2027-06-20", "cozum": 40, "oz": _OZ_YKS},
+    {"grup": "Lise · YKS", "ad": "TYT + AYT", "alt": "AYT alanı: Sayısal, EA, Sözel ya da Dil", "fiyat": 6990, "bitis": "2027-06-20", "cozum": 60, "oz": _OZ_YKS, "rozet": "Önerimiz"},
+    {"grup": "Lise · YKS", "ad": "TYT + AYT + Koçluk", "alt": "Koç öğretmenle YKS’ye kadar", "fiyat": 18900, "bitis": "2027-06-20", "cozum": 80, "oz": _OZ_YKS, "koc": True, "rozet": "En kapsamlı"},
+    {"grup": "Lise · YKS", "ad": "AYT Tek Alan", "alt": "Sayısal, EA, Sözel ya da Dil", "fiyat": 4990, "bitis": "2027-06-20", "cozum": 40, "oz": _OZ_YKS},
+    {"grup": "Lise · YKS", "ad": "YKS Tek Ders", "alt": "TYT ya da AYT’den bir ders", "fiyat": 2490, "bitis": "2027-06-20", "cozum": 15, "oz": [x for x in _OZ_YKS if "Dijimentor" not in x]},
+]
+# Yalnızca yöneticinin "Paket aç" listesinde görünür (aylık, sitede ayrı sayfası var)
+AYLIK_KOCLUK: Dict[str, Any] = {"grup": "Aylık", "ad": "Birebir Koçluk (1 ay)", "alt": "", "fiyat": 2490, "gun": 30, "cozum": 0, "oz": [], "koc": True}
+PAKET_SORU_KOTASI = 400       # paketli öğrencinin aylık yapay zekâ soru hakkı
+PAKET_DIJIMENTOR_KOTASI = 30  # paketli öğrencinin aylık Dijimentor hakkı
+
+
+def _bitis_yazi(iso: str) -> str:
+    return datetime.fromisoformat(iso[:10]).strftime("%d.%m.%Y")
+
+
+def grant_plan(p: Dict[str, Any], ends: date) -> Dict[str, Any]:
+    now = datetime.now().isoformat(timespec="seconds")
+    return {"name": p["ad"], "segment": p["grup"], "badge": "", "monthly_price": 0, "monthly_quota": PAKET_SORU_KOTASI,
+            "coach_quota": PAKET_DIJIMENTOR_KOTASI, "total_count": 1, "billing_cycle": "tek", "started_at": now, "period_start": now,
+            "expires_at": f"{ends.isoformat()}T23:59:59", "has_coaching": bool(p.get("koc")), "cozum": int(p["cozum"])}
+
+
+def sync_granted_plan() -> None:
+    """Yöneticinin açtığı (ya da kapattığı) paketi öğrencinin oturumuna işler; en çok dakikada bir sorar.
+    Kayıtlı durum tamamen yüklendikten SONRA çağrılmalı: save_persisted_state eksik veri yazmasın."""
+    last = st.session_state.get("_grant_check")
+    if last and (datetime.now() - last).total_seconds() < 60:
+        return
+    st.session_state["_grant_check"] = datetime.now()
+    grants = db.open_grants(USER["id"])
+    cur = st.session_state.get("active_plan") or {}
+    if grants:
+        if cur.get("grant_id") != grants[0]["id"]:
+            st.session_state["active_plan"] = {**grants[0]["plan"], "grant_id": grants[0]["id"]}
+            sync_plan_quotas(st.session_state["active_plan"], reset_usage=True)
+            st.toast(f"{grants[0]['plan']['name']} paketin açık. İyi çalışmalar!", icon="🎉")
+    elif cur.get("grant_id"):
+        st.session_state["active_plan"] = None
+        sync_plan_quotas(get_active_plan(), reset_usage=True)
+
+
+def render_site_packages() -> None:
+    """Öğrenci ve velinin gördüğü Paketler sayfası: sitedeki paketlerin aynısı."""
+    veli = ROLE == "veli"
+    ogr_id = LIVE_STUDENT_ID if veli else USER["id"]
+    ogr = (db.get_user(int(ogr_id)) or {}) if ogr_id else {}
+    acik = db.open_grants(int(ogr_id)) if ogr_id else []
+    if acik:
+        st.success("Açık paket: " + ", ".join(f"**{a['plan']['name']}** ({_bitis_yazi(a['ends_at'])} tarihine kadar)" for a in acik), icon="✅")
+    gruplar = list(dict.fromkeys(p["grup"] for p in SITE_PAKETLER))
+    m = re.match(r"\s*(\d+)", str(ogr.get("grade") or ""))
+    g = int(m.group(1)) if m else 8
+    sec = st.segmented_control("Kademe", gruplar, default=gruplar[0 if g < 8 else 1 if g == 8 else 2], key="sp_grup",
+                               label_visibility="collapsed") or gruplar[1]
+    liste = [p for p in SITE_PAKETLER if p["grup"] == sec]
+    for bas in range(0, len(liste), 3):
+        for col, p in zip(st.columns(3), liste[bas:bas + 3]):
+            with col:
+                with st.container(border=True, key=f"card_sp_{SITE_PAKETLER.index(p)}"):
+                    oz = p["oz"] + [f"{p['cozum']} soru öğretmenden çözüm"] + (_KOC if p.get("koc") else [])
+                    rozet = f'<span class="kk-sp-rozet">{p["rozet"]}</span>' if p.get("rozet") else ""
+                    kadar = ("Okulların kapanışına" if sec == gruplar[0] else "LGS’ye" if sec == gruplar[1] else "YKS’ye") + " kadar"
+                    st.markdown(
+                        f'''<div class="kk-sp">{rozet}<b>{html.escape(p["ad"])}</b><small>{html.escape(p["alt"])}</small>
+                        <div class="kk-prog-fiyat">{_fmt(p["fiyat"])} ₺<span> · {kadar}</span></div>
+                        <ul>{"".join(f"<li>{html.escape(x)}</li>" for x in oz)}</ul></div>''', unsafe_allow_html=True)
+                    if veli:
+                        kim = f" Çocuğum: {ogr['name']}, {ogr.get('grade') or ''}." if ogr.get("name") else ""
+                        st.link_button("Bilgi alın ve kaydolun", _whatsapp_link(
+                            f"Merhaba, {p['ad']} paketi hakkında bilgi almak ve kayıt olmak istiyorum.{kim}"), type="primary", width="stretch")
+                    else:
+                        st.link_button("Velime gönder", "https://wa.me/?text=" + urllib.parse.quote(
+                            f"{p['ad']} paketine birlikte bakalım mı? {_fmt(p['fiyat'])} ₺, {kadar}. {SITE_PAKET_URL}"), type="primary", width="stretch")
+    st.caption("Fiyatlar KDV dahildir. Kayıt ve ödeme için WhatsApp’tan yazın; ödeme alınınca paket öğrencinin hesabında açılır.")
+    gap()
+    render_program_section(str(ogr.get("grade") or ""), veli=veli, paketsiz=True)
+    gap()
+    with st.container(border=True, key="card_sp_soru"):
+        c1, c2 = st.columns([3, 1], vertical_alignment="center")
+        c1.markdown("**Yalnızca takıldığı soruları mı çözdürmek istiyorsunuz?** İlk 2 soru ücretsiz, sonra 5, 15, 30 ya da 100 soruluk ek paket alınabilir."
+                    if veli else "**Yalnızca takıldığın soruları mı sormak istiyorsun?** İlk 2 soru ücretsiz, sonra ek soru paketi alınabilir.")
+        if veli:
+            c2.link_button("Soru paketleri", SITE_PAKET_URL + "#ogretmenim-bilir", width="stretch")
+        elif c2.button("Öğretmene sor", key="sp_sor", width="stretch"):
+            navigate_to("Öğretmene Sor")
+
+
+def render_grant_admin() -> None:
+    """Yönetici: WhatsApp/havale ile ödeyen ailenin paketini öğrencinin hesabında açar."""
+    with st.expander("🎁 Paket aç (WhatsApp ya da havale ile ödeyenler)", expanded=bool(st.session_state.get("_grant_flash") or st.session_state.get("gr_email"))):
+        st.caption("Ödemeyi aldıktan sonra öğrencinin e-postasını yazıp paketini seçin. Velinin e-postasını yazarsanız bağlı çocuğunun hesabı bulunur.")
+        flash = st.session_state.pop("_grant_flash", None)
+        if flash:
+            st.success(flash)
+        email = st.text_input("E-posta", key="gr_email").strip().lower()
+        if not email:
+            return
+        u = db.get_user_by_email(email)
+        if u and u["role"] == "veli" and u.get("parent_of"):
+            u = db.get_user(int(u["parent_of"]))
+        if not u:
+            st.warning("Bu e-postayla kayıtlı bir hesap yok.")
+            return
+        if u["role"] != "ogrenci":
+            st.warning("Paket yalnızca öğrenci hesabına açılır. Veli henüz çocuğunu bağlamamış olabilir.")
+            return
+        uid = int(u["id"])
+        st.markdown(f"Öğrenci: **{html.escape(u['name'])}** · {html.escape(u.get('grade') or 'sınıfı yok')}")
+        for gr in db.open_grants(uid):
+            k1, k2 = st.columns([4, 1], vertical_alignment="center")
+            k1.markdown(f"Açık paket: **{gr['plan']['name']}** · {_bitis_yazi(gr['ends_at'])} tarihine kadar")
+            if k2.button("Kapat", key=f"gr_kapat_{gr['id']}", width="stretch"):
+                db.close_grant(int(gr["id"]))
+                geri = min(int(gr["plan"].get("cozum") or 0), max(0, db.help_credit_balance(uid)))
+                if geri:
+                    db.add_help_credits(uid, -geri, "paket_iptal", f"grant-{gr['id']}")
+                if gr["plan"].get("has_coaching"):
+                    db.end_coaching(uid)
+                st.session_state["_grant_flash"] = f"{gr['plan']['name']} kapatıldı."
+                st.rerun()
+        secenek = SITE_PAKETLER + [AYLIK_KOCLUK]
+        g1, g2, g3 = st.columns([2, 1.2, 1], vertical_alignment="bottom")
+        i = g1.selectbox("Paket", range(len(secenek)), format_func=lambda n: f"{secenek[n]['ad']} · {_fmt(secenek[n]['fiyat'])} ₺", key="gr_paket")
+        p = secenek[i]
+        vars_bitis = date.today() + timedelta(days=p["gun"]) if p.get("gun") else max(date.today(), date.fromisoformat(p["bitis"]))
+        bitis = g2.date_input("Bitiş", value=vars_bitis, min_value=date.today(), format="DD.MM.YYYY", key=f"gr_bitis_{i}")
+        if g3.button("Paketi aç", key="gr_ac", type="primary", width="stretch"):
+            plan = grant_plan(p, bitis)
+            gid = db.grant_package(uid, plan, plan["expires_at"], int(USER["id"]))
+            if p["cozum"]:
+                db.add_help_credits(uid, int(p["cozum"]), "paket", f"grant-{gid}")
+            not_ = ""
+            if p.get("koc"):
+                try:
+                    koc = db.assign_coach(uid, plan["expires_at"], "", u.get("grade") or "")
+                    not_ = f" Koç: {koc['coach_name']}."
+                except ValueError as exc:
+                    not_ = f" Koç atanamadı: {exc}"
+            record_activity("Kayıtlar", f"{p['ad']} açıldı (id {uid})")
+            st.session_state["_grant_flash"] = f"{u['name']} için {p['ad']} açıldı.{not_} Öğrenci bir dakika içinde görür."
+            st.rerun()
+
+
 LIVE_STUDENT_ID = refresh_live_stats()
+if ROLE == "ogrenci":
+    sync_granted_plan()
+    bag_summary_global = get_active_plan()
+if ROLE in ("ogrenci", "veli"):
+    PAGE_DESCRIPTIONS["Paketler & Abonelik Vitrini"] = ("Paketler", "Kademenize uygun paketi seçin. Bütün fiyatlar KDV dahildir.")
 
 api_key_ready = resolve_gemini_api_key() is not None
 
@@ -11251,6 +11504,12 @@ with st.sidebar:
     rem_c = int(st.session_state.remaining_coach_quota)
     q_pct = round(100 * rem_q / total_q) if total_q else 0
     c_pct = round(100 * rem_c / total_c) if total_c else 0
+    if bag_summary_global.get("grant_id"):
+        _paket_satiri = f"{html.escape(bag_summary_global['name'])} · {_bitis_yazi(bag_summary_global['expires_at'])} tarihine kadar"
+    elif ROLE in ("ogrenci", "veli") and not bag_summary_global["total_count"]:
+        _paket_satiri = "Ücretsiz hesap"
+    else:
+        _paket_satiri = f"{bag_summary_global['total_count']} paket · {_fmt(bag_summary_global['monthly_price'])} ₺/ay"
     status_color = "#16A34A" if api_key_ready else "#D97706"
     status_text = "Sistem aktif" if api_key_ready else "API anahtarı bekleniyor"
 
@@ -11258,7 +11517,7 @@ with st.sidebar:
         f"""
         <div class="kp-sidebar-meta">
             <div class="kp-meta-head"><span>Aktif paketin</span></div>
-            <div class="kp-meta-sub">{bag_summary_global['total_count']} paket · {_fmt(bag_summary_global['monthly_price'])} ₺/ay</div>
+            <div class="kp-meta-sub">{_paket_satiri}</div>
             <div class="kp-meter-label"><span>Soru kotası</span><span>{_fmt(rem_q)} / {_fmt(total_q)}</span></div>
             <div class="kp-meter"><span style="width:{q_pct}%"></span></div>
             <div class="kp-meter-label"><span>Dijimentor</span><span>{rem_c} / {total_c}</span></div>
@@ -11764,13 +12023,13 @@ def site_programs(grade: str) -> List[Dict[str, str]]:
     return out
 
 
-def render_program_section(grade: str, veli: bool) -> None:
+def render_program_section(grade: str, veli: bool, paketsiz: bool = False) -> None:
     """Giriş yapan öğrenci ve veliye sitedeki programları gösterir (mağaza sürümünde satış gösterilmez)."""
     if store_app_mode():
         return
-    progs = site_programs(grade)
+    progs = [p for p in site_programs(grade) if not (paketsiz and p["ikon"] == "📚")]
     st.markdown(
-        '<h2 class="kp-section-title">' + ("Çocuğunuz için destek seçenekleri" if veli else "Daha fazla desteğe ihtiyacın olursa") + "</h2>"
+        '<h2 class="kp-section-title">' + ("Öğretmenle birebir ya da canlı" if paketsiz else "Çocuğunuz için destek seçenekleri" if veli else "Daha fazla desteğe ihtiyacın olursa") + "</h2>"
         '<p class="kp-section-sub">' + ("Fiyatlara KDV dahildir. Emin değilseniz bize yazın, birlikte bakalım." if veli
                                         else "Beğendiğini velinle paylaş, birlikte karar verin. Fiyatlara KDV dahildir.") + "</p>",
         unsafe_allow_html=True,
@@ -11792,6 +12051,120 @@ def render_program_section(grade: str, veli: bool) -> None:
                     wa = "https://wa.me/?text=" + urllib.parse.quote(f"{p['ad']} bana uygun olabilir, birlikte bakalım mı? {url}")
                 if wa:
                     st.link_button("WhatsApp’tan sorun" if veli else "Velime gönder", wa, type="primary", width="stretch")
+
+
+DERS_RENK = {"Matematik": "#DBEAFE", "Fen": "#D1FAE5", "Türkçe": "#FCE7F3", "İnkılap Tarihi": "#FFEDD5", "Din Kültürü": "#EDE9FE", "İngilizce": "#FEF3C7"}
+# Sitedeki eğitici oyunlar: (dosya, simge, ders, en küçük sınıf, en büyük sınıf, ad, kısa söz)
+OYUNLAR: List[Tuple[str, str, str, int, int, str, str]] = [
+    ("karekok-rampasi", "📈", "Matematik", 8, 8, "Karekök Rampası", "√50 hangi iki tam sayı arasında?"),
+    ("denklem-terazisi", "⚖️", "Matematik", 6, 8, "Denklem Terazisi", "Teraziyi dengede tut, x’i yalnız bırak."),
+    ("kesir-pizzacisi", "🍕", "Matematik", 5, 6, "Kesir Pizzacısı", "Siparişteki kesre göre pizzayı hazırla."),
+    ("mevsim-yorungesi", "🌍", "Fen", 8, 8, "Mevsim Yörüngesi", "21 Haziran’da Dünya nerede?"),
+    ("besin-zinciri", "🦅", "Fen", 6, 8, "Besin Zinciri", "Bir halka azalınca ne olur?"),
+    ("devre-kur", "💡", "Fen", 6, 7, "Devre Kur", "Seri mi, paralel mi? Ampulleri yak."),
+    ("yazim-dedektifi", "🔍", "Türkçe", 5, 8, "Yazım Dedektifi", "de / da, ki, mi: doğru yazımı bul."),
+    ("ek-ustasi", "🚂", "Türkçe", 5, 6, "Ek Ustası", "Köke doğru eki tak, treni kur."),
+    ("zaman-seridi", "📜", "İnkılap Tarihi", 8, 8, "Zaman Şeridi", "Olayları doğru sıraya diz."),
+    ("inkilap-raflari", "🗄️", "İnkılap Tarihi", 8, 8, "İnkılap Rafları", "İnkılapları doğru rafa yerleştir."),
+    ("word-hunt", "🔤", "İngilizce", 8, 8, "Word Hunt", "Kelimeleri eşleştir, cümleyi tamamla."),
+    ("letter-mix", "🔠", "İngilizce", 8, 8, "Letter Mix", "Karışık harflerden kelimeyi kur."),
+    ("kavram-kartlari", "📘", "Din Kültürü", 8, 8, "Kavram Kartları", "Tanımı oku, kavramı bul."),
+    ("zekat-sadaka", "🧺", "Din Kültürü", 8, 8, "Zekât mı, Sadaka mı?", "Özelliği oku, doğru sepete at."),
+]
+# Sitedeki hazır ders videoları: (dosya, ders, ad, alt başlık, süre, zemin)
+HAZIR_DERSLER: List[Tuple[str, str, str, str, str, str]] = [
+    ("mat-karekok", "Matematik", "Kareköklü İfadeler", "Karekök · a√b · dört işlem", "5:35", "#1E3A8A"),
+    ("fen-mevsimler", "Fen Bilimleri", "Mevsimlerin Oluşumu", "Eksen eğikliği · ışınların açısı", "3:10", "#065F46"),
+    ("tr-fiilimsi", "Türkçe", "Fiilimsiler", "İsim-fiil · sıfat-fiil · zarf-fiil", "5:25", "#9D174D"),
+]
+
+
+def user_grade_no() -> int:
+    m = re.match(r"\s*(\d+)", str(USER.get("grade") or ""))
+    return int(m.group(1)) if m else 0
+
+
+def oyunlar_for(g: int) -> List[Tuple[str, str, str, int, int, str, str]]:
+    return [o for o in OYUNLAR if not g or o[3] <= g <= o[4]]
+
+
+def render_oyun_kartlari(liste: List[Tuple[str, str, str, int, int, str, str]], key: str) -> None:
+    for bas in range(0, len(liste), 4):
+        for col, o in zip(st.columns(4), liste[bas:bas + 4]):
+            with col:
+                with st.container(border=True, key=f"card_oy_{key}_{o[0]}"):
+                    sinif = f"{o[3]}. sınıf" if o[3] == o[4] else f"{o[3]}–{o[4]}. sınıf"
+                    st.markdown(f'<div class="kk-kapak" style="background:{DERS_RENK[o[2]]}"><span>{o[1]}</span></div><div class="kk-icerik">'
+                                f'<small>{o[2]} · {sinif}</small><b>{html.escape(o[5])}</b><p>{html.escape(o[6])}</p></div>', unsafe_allow_html=True)
+                    if st.button("Oyna", key=f"oy_{key}_{o[0]}", type="primary", width="stretch", icon=":material/play_arrow:"):
+                        st.session_state["oyun_acik"] = o[0]
+                        navigate_to("Teneffüs")
+
+
+def render_hazir_dersler(key: str) -> None:
+    for col, d in zip(st.columns(3), HAZIR_DERSLER):
+        with col:
+            with st.container(border=True, key=f"card_hd_{key}_{d[0]}"):
+                st.markdown(f'<div class="kk-kapak video" style="background:{d[5]}"><img src="{LOGO_DATA_URI}" alt=""/><strong>{html.escape(d[2])}</strong><em>{d[4]}</em></div>'
+                            f'<div class="kk-icerik"><small>8. sınıf · {d[1]}</small><p>{html.escape(d[3])}</p></div>', unsafe_allow_html=True)
+                if st.button("Dersi izle", key=f"hd_{key}_{d[0]}", type="primary", width="stretch", icon=":material/play_circle:"):
+                    st.session_state["hazir_ders"] = d[0]
+                    navigate_to("Animasyonlu Ders")
+
+
+def render_hazir_oynatici() -> None:
+    sec = next((d for d in HAZIR_DERSLER if d[0] == st.session_state.get("hazir_ders")), None)
+    if not sec:
+        return
+    with st.container(border=True, key="card_oynatici"):
+        st.markdown(f'<h2 class="kp-section-title" style="font-size:1.4rem;">{html.escape(sec[2])}</h2>', unsafe_allow_html=True)
+        st.video(f"{APP_PUBLIC_URL}/dersler/{sec[0]}.mp4", autoplay=True)
+        o1, o2, o3 = st.columns(3)
+        o1.link_button("Ders notunu aç (PDF)", f"{APP_PUBLIC_URL}/dersler/{sec[0]}.pdf", width="stretch", icon=":material/description:")
+        if o2.button("Seviye testiyle dene", key="hd_test", width="stretch", icon=":material/speed:"):
+            navigate_to("Seviyem")
+        if o3.button("Kapat", key="hd_kapat", width="stretch", icon=":material/close:"):
+            st.session_state.pop("hazir_ders", None)
+            st.rerun()
+
+
+def render_teneffus() -> None:
+    acik = next((o for o in OYUNLAR if o[0] == st.session_state.get("oyun_acik")), None)
+    if acik:
+        url = f"{APP_PUBLIC_URL}/{acik[0]}.html"
+        t1, t2, t3 = st.columns([2, 1, 1], vertical_alignment="center")
+        t1.markdown(f'<h2 class="kp-section-title" style="font-size:1.4rem;">{acik[1]} {html.escape(acik[5])}</h2>', unsafe_allow_html=True)
+        if t2.button("Bütün oyunlar", key="oy_geri", width="stretch", icon=":material/arrow_back:"):
+            st.session_state.pop("oyun_acik", None)
+            st.rerun()
+        t3.link_button("Tam ekran", url, width="stretch", icon=":material/open_in_new:")
+        import streamlit.components.v1 as _oy_components
+        _oy_components.iframe(url, height=820, scrolling=True)
+        return
+    g = user_grade_no()
+    sana = oyunlar_for(g) if g else OYUNLAR
+    if sana:
+        st.markdown(f'<h2 class="kp-section-title">{"Senin sınıfına göre" if g else "Bütün oyunlar"}</h2>', unsafe_allow_html=True)
+        render_oyun_kartlari(sana, "s")
+    diger = [o for o in OYUNLAR if o not in sana]
+    if diger:
+        gap()
+        st.markdown(f'<h2 class="kp-section-title">{"Diğer sınıfların oyunları" if sana else "Temelini tazele: ortaokul oyunları"}</h2>', unsafe_allow_html=True)
+        render_oyun_kartlari(diger, "d")
+
+
+def render_konu_onerileri() -> None:
+    """Boş form yerine tek dokunuşla seçilen konular: sınıfın her dersinden bir kazanım."""
+    grade = USER.get("grade") if USER.get("grade") in GRADE_LEVELS_2027 else "8. Sınıf (LGS)"
+    st.markdown('<p class="kk-secbas">Bir konu seç, gerisini biz dolduralım:</p>', unsafe_allow_html=True)
+    dersler = get_branches_for_grade_2027(grade)[:6]
+    for col, d in zip(st.columns(max(1, len(dersler))), dersler):
+        kaz = get_outcomes_for_2027(grade, d, get_areas_for_grade_branch_2027(grade, d)[0])[0]
+        temiz = re.sub(r"^[A-ZÇĞİÖŞÜa-z]*\.?[\d.]+\s*", "", kaz).strip() or kaz
+        with col:
+            if st.button(d, key=f"konu_{d}", width="stretch", help=temiz):
+                st.session_state["lesson_prefill"] = {"grade": grade, "branch": d, "outcome": temiz}
+                st.rerun()
 
 
 def _step_html(no: int, done: bool, title: str, text: str) -> str:
@@ -11838,8 +12211,17 @@ if current_page == "Ana Sayfa":
         pending = [a for a in db.student_assignments(USER["id"]) if not a.get("submitted_at")]
         _levels = db.student_levels(USER["id"])
         _yeni = prog["total_solved"] == 0 and not _levels and not pending   # henüz hiçbir şey yapmamış öğrenci
-        greeting("Hoş geldin! Önce seviyeni görelim, sonra eksiklerini kapatalım." if _yeni
-                 else "Bugün de biraz ilerleyelim. Küçük adımlar, büyük netler.")
+        _g = user_grade_no()
+        _saat = datetime.now().hour
+        _selam = "Günaydın" if 5 <= _saat < 12 else "İyi akşamlar" if _saat >= 18 else "Merhaba"
+        _hedef = format_countdown(YKS_TARGET if _g >= 9 else LGS_TARGET)[0]
+        st.markdown(hero_html(
+            f"{_selam}, {html.escape(USER['name'].split()[0])}!",
+            "Hoş geldin! Önce seviyeni görelim, sonra eksiklerini kapatalım." if _yeni
+            else "Bugün de biraz ilerleyelim. Küçük adımlar, büyük netler.",
+            "#1D4ED8", "#FFFFFF",
+            f"{'YKS' if _g >= 9 else 'LGS'}’ye {_hedef} gün!" if _g in (8, 12) and _hedef > 0 else "Kalemler hazır mı?",
+            "√49 ★ A+", title_is_html=True), unsafe_allow_html=True)
         _new_ans = db.help_unseen_answers(USER["id"])
         if _new_ans:
             na1, na2 = st.columns([4, 1], vertical_alignment="center")
@@ -11852,6 +12234,16 @@ if current_page == "Ana Sayfa":
 
         if prog["total_solved"] < 20 and not pending:
             render_student_start(_levels, db.linked_parent_count(USER["id"]) > 0)
+            gap()
+
+        _oyunlar = oyunlar_for(_g)[:4]
+        if _g in (0, 8):
+            st.markdown('<h2 class="kp-section-title">Bugün ne izleyelim?</h2><p class="kp-section-sub">Hazır dersler, hemen başlar.</p>', unsafe_allow_html=True)
+            render_hazir_dersler("ana")
+            gap()
+        if _oyunlar:
+            st.markdown('<h2 class="kp-section-title">Teneffüs: oynayarak öğren</h2><p class="kp-section-sub">Sınıfına göre seçtik. Hepsi ücretsiz.</p>', unsafe_allow_html=True)
+            render_oyun_kartlari(_oyunlar, "ana")
             gap()
 
         # Hiç soru çözmemiş öğrenciye sıfırlarla dolu kartlar gösterilmez
@@ -13310,6 +13702,9 @@ elif current_page == "B2B Lisans & Kurum":
 elif current_page == "Paketler & Abonelik Vitrini" and store_app_mode():
     st.info(STORE_APP_MSG)
 
+elif current_page == "Paketler & Abonelik Vitrini" and ROLE in ("ogrenci", "veli"):
+    render_site_packages()
+
 elif current_page == "Paketler & Abonelik Vitrini":
     total_pkg_count = len(SUBSCRIPTION_TIERS)
 
@@ -14317,6 +14712,9 @@ elif current_page == "Soru Bankam":
 # ==============================================================================
 # ANİMASYONLU DERS: öğrenci izler; öğretmen hazırlar, onaylar, sınıfıyla paylaşır
 # ==============================================================================
+elif current_page == "Teneffüs":
+    render_teneffus()
+
 elif current_page == "Animasyonlu Ders":
 
     # "Seviyem" sayfasından gelindiyse konu, ders ve seviye hazır doldurulur
@@ -14379,12 +14777,13 @@ elif current_page == "Animasyonlu Ders":
                                                 (db.LEVEL_LABELS[row["seviye"]] + " seviye") if row.get("seviye") in db.LEVELS else ""] if x),
                 "sahneler": row["scenes"]}
 
-    st.markdown(
-        '<div class="kp-banner kp-banner-hw"><b>Animasyonlu ders:</b> konu sahne sahne anlatılır; satırlar kalemle yazılır, '
-        'önemli yer vurgulanır, anlatım sesli okunur ve ders mini bir soruyla biter. '
-        'Ses, tarayıcının Türkçe sesiyle çalışır; ses yoksa altyazıyla izleyebilirsin.</div>',
-        unsafe_allow_html=True,
-    )
+    if ROLE == "ogretmen":
+        st.markdown(
+            '<div class="kp-banner kp-banner-hw"><b>Animasyonlu ders:</b> konu sahne sahne anlatılır; satırlar kalemle yazılır, '
+            'önemli yer vurgulanır, anlatım sesli okunur ve ders mini bir soruyla biter. '
+            'Ses, tarayıcının Türkçe sesiyle çalışır; ses yoksa altyazıyla izleyebilirsin.</div>',
+            unsafe_allow_html=True,
+        )
 
     if ROLE == "ogretmen":
         t_make, t_lib, t_vid = st.tabs(["Ders hazırla", "Ders kütüphanem", "Video kütüphanem"])
@@ -14554,12 +14953,21 @@ elif current_page == "Animasyonlu Ders":
                     seen_l.add(int(it["item_id"]))
             elif it["kind"] == "video" and it.get("url"):
                 shared_v.append({"title": it["title"], "url": it["url"], "teacher_name": it["from_name"]})
+        render_hazir_oynatici()
+        _lise = user_grade_no() >= 9
+        st.markdown(f'<h2 class="kp-section-title">{"Temelini tazele: hazır dersler" if _lise else "Hazır dersler"}</h2>'
+                    '<p class="kp-section-sub">Seç, izle, ders notunu aç. Soru hakkından düşmez.</p>', unsafe_allow_html=True)
+        render_hazir_dersler("ders")
+        gap()
+        st.markdown('<h2 class="kp-section-title">Sana özel ders</h2>'
+                    '<p class="kp-section-sub">Aradığın konu yukarıda yok mu? Seç, senin için sesli ve animasyonlu hazırlansın.</p>', unsafe_allow_html=True)
+        render_konu_onerileri()
         t_watch, t_teacher, t_mine = st.tabs(
-            ["Ders izle", f"Öğretmenimin dersleri ({len(shared_l) + len(shared_v)})", "Kaydettiklerim"]
+            ["Yeni ders hazırla", f"Öğretmenimin dersleri ({len(shared_l) + len(shared_v)})", "Kaydettiklerim"]
         )
         with t_watch:
             st.caption(
-                f"Konuyu seç, yapay zekâ senin için animasyonlu bir ders hazırlasın (bir ders {LESSON_QUOTA_COST} soru hakkı). "
+                f"Bir ders {LESSON_QUOTA_COST} soru hakkı harcar. "
                 "Yapay zekâ hata yapabilir; emin olamadığın yeri öğretmenine sor."
             )
             sg, sb, sa, stp, sn, sl_lv = _lesson_picker("sl")
@@ -14944,6 +15352,7 @@ elif current_page == "Kayıtlar":
                            "Ürün": (x.get("plan") or {}).get("name", "-"), "Tutar (₺)": int(x["amount"]),
                            "Durum": _durum.get(x["status"], x["status"]), "iyzico token": x["token"]} for x in _pays],
                          hide_index=True, width="stretch")
+    render_grant_admin()
     # ---- Arama talepleri (tanıtım sayfasındaki "Sizi Arayalım" formu) ----
     new_leads = db.list_leads("yeni")
     with st.expander(f"📞 Arama Talepleri · {len(new_leads)} yeni", expanded=bool(new_leads)):
