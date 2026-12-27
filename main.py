@@ -2421,11 +2421,17 @@ def report_already_sent(user_id: int, week: str) -> bool:
     return _q("SELECT 1 FROM report_log WHERE user_id = ? AND week = ?", (user_id, week), one=True) is not None
 
 
+def linked_parent_count(student_id: int) -> int:
+    row = _q("SELECT COUNT(*) AS n FROM users WHERE role = 'veli' AND parent_of = ?", (student_id,), one=True)
+    return int(row["n"]) if row else 0
+
+
 def log_report_sent(user_id: int, week: str) -> None:
     _x("INSERT INTO report_log (user_id, week, sent_at) VALUES (?,?,?) ON CONFLICT DO NOTHING", (user_id, week, _now()))
 
 
 db = SimpleNamespace(
+    linked_parent_count=linked_parent_count,
     BANK_STATUSES=BANK_STATUSES,
     DB_PATH=DB_PATH,
     GENERATED_EMAIL_DOMAIN=GENERATED_EMAIL_DOMAIN,
@@ -3298,7 +3304,7 @@ def _page_config(icon) -> None:
         page_title="Kurşun Kalem Dijital Okul · Yapay Zekâ Destekli Eğitim Platformu",
         page_icon=icon,
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",  # telefonda kapalı gelir; "expanded" menüyü içeriğin üstüne açar
     )
 
 
@@ -4864,6 +4870,11 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
 }
 .kp-topbar-brand { font-weight: 700; color: #0F172A; }
 .kp-topbar a { color: #1D4ED8; text-decoration: none; }
+.kp-topbar a.kp-topbar-brand { color: inherit; font-weight: 700; }
+.kp-topbar a.kp-topbar-brand:hover { text-decoration: underline; }
+a.kk-site-link, a.kk-site-link:visited { display: block; margin: 0.5rem 0 0.2rem; padding: 0.5rem 0.7rem; border-radius: 8px;
+  color: #1D4ED8; font-size: 0.86rem; font-weight: 600; text-decoration: none; }
+a.kk-site-link:hover { background: rgba(37, 99, 235, 0.1); }
 
 /* ---------- Hero ---------- */
 .kp-eyebrow {
@@ -4941,6 +4952,28 @@ section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
     justify-content: flex-start !important;
 }
 [class*="st-key-mod_open_"] button:hover, .st-key-prio_all button:hover, [class*="st-key-landing_try_"] button:hover { color: #1E3A8A !important; text-decoration: underline; }
+
+/* Başlangıç adımları ve programlar */
+.kk-adim { position: relative; padding: 0.2rem 0 0.5rem 3rem; min-height: 6.2rem; }
+.kk-adim i { position: absolute; left: 0; top: 0; width: 2.2rem; height: 2.2rem; border-radius: 50%; display: flex; align-items: center;
+  justify-content: center; font-style: normal; font-weight: 800; background: #FACC15; color: #0F172A; border: 2px solid #0F172A; }
+.kk-adim.tamam i { background: #16A34A; color: #FFFFFF; }
+.kk-adim b { display: block; font-size: 1.05rem; color: #0F172A; line-height: 2.2rem; }
+.kk-adim p { margin: 0.1rem 0 0; font-size: 0.9rem; color: #475569; line-height: 1.45; }
+.kk-prog b { display: block; font-size: 1.08rem; color: #0F172A; margin-top: 0.6rem; }
+.kk-prog p { margin: 0.25rem 0 0.6rem; font-size: 0.88rem; color: #475569; line-height: 1.45; min-height: 5.2rem; }
+.kk-prog-ikon { display: flex; width: 2.8rem; height: 2.8rem; border-radius: 12px; align-items: center; justify-content: center; font-size: 1.35rem; }
+.kk-prog-fiyat { font-size: 1.3rem; font-weight: 800; color: #1D4ED8; margin-bottom: 0.5rem; min-height: 2.9rem; }
+.kk-prog-fiyat span { font-size: 0.8rem; font-weight: 600; color: #64748B; }
+.kk-gorecek { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.9rem; margin-top: 0.8rem; }
+.kk-gorecek div { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; padding: 0.9rem 1rem; }
+.kk-gorecek b { color: #0F172A; } .kk-gorecek p { margin: 0.25rem 0 0; font-size: 0.88rem; color: #475569; }
+@media (max-width: 640px) {
+  .kk-adim, .kk-prog p, .kk-prog-fiyat { min-height: 0; }
+  .stApp .st-key-card_start [data-testid="stHorizontalBlock"] > [data-testid="stColumn"], .stApp .st-key-card_link [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-card_prog_"]) > [data-testid="stColumn"] {
+    width: 100% !important; flex: 1 1 100% !important; min-width: 100% !important; }
+}
 
 /* Öncelik satırları */
 .kp-prio-num { width: 32px; height: 32px; border-radius: 50%; background: #F1F5F9; font-weight: 700; font-size: 0.9rem; display: flex; align-items: center; justify-content: center; color: #0F172A; }
@@ -5601,11 +5634,16 @@ PRO_INNER_CSS = """
 # Sağ üstteki Streamlit menüsü, paylaş/yıldız/GitHub simgeleri ve "çalışıyor" göstergesi gizlenir.
 # Yalnızca Secrets'taki [ekip] yoneticiler listesindeki hesaplar menüyü görmeye devam eder.
 HIDE_CHROME_CSS = """
-[data-testid="stToolbar"], [data-testid="stToolbarActions"], [data-testid="stMainMenu"], #MainMenu,
+[data-testid="stToolbarActions"], [data-testid="stMainMenu"], #MainMenu,
 [data-testid="stAppDeployButton"], .stAppDeployButton, [data-testid="stDecoration"],
 [data-testid="stStatusWidget"], footer { display: none !important; visibility: hidden !important; }
 /* Menü gizlenince boş kalan üst bant görünmez olsun (kenar çubuğu açma düğmesi çalışmaya devam eder) */
 [data-testid="stHeader"] { background: transparent !important; border-bottom: 0 !important; box-shadow: none !important; }
+/* stToolbar gizlenmez: menüyü açan düğme onun içindedir */
+[data-testid="stExpandSidebarButton"] { width: auto !important; height: 2.6rem !important; padding: 0 0.9rem !important; gap: 0.35rem;
+  background: #1D4ED8 !important; color: #FFFFFF !important; border-radius: 10px !important; visibility: visible !important; }
+[data-testid="stExpandSidebarButton"] * { color: #FFFFFF !important; }
+[data-testid="stExpandSidebarButton"]::after { content: "Menü"; font-weight: 700; font-size: 0.95rem; color: #FFFFFF; }
 """
 
 css_to_inject = REFINED_OFFICE_CSS + ("\n" + FUN_THEME_CSS if FUN_ACTIVE else ("\n" + PRO_INNER_CSS if _theme_user else ""))
@@ -5754,21 +5792,11 @@ def render_loading_skeleton(placeholder: Any, lines: int = 3) -> None:
 # YARDIMCI FONKSİYONLAR, KOTA YÖNETİMİ VE KALICI DURUM
 # ==============================================================================
 def _default_parent_stats() -> Dict[str, Any]:
+    """Boş başlangıç değerleri. Buraya örnek veri yazılmaz: ekranda gerçek sanılır."""
     return {
-        "student_name": "Elif Öztürk",
-        "grade": "8. Sınıf (LGS)",
-        "parent_name": "Selin Öztürk",
-        "parent_phone": "+905551234567",
-        "parent_email": "veli@ornek.com",
-        "weekly_solved": 340,
-        "correct": 275,
-        "wrong": 45,
-        "blank": 20,
-        "mentor_completion": 88,
-        "strong_topic": "Okuma ve Anlama (%84)",
-        "weak_topic": "Sözel Mantık ve Muhakeme",
-        "next_exam_date": (datetime.now() + timedelta(days=5)).strftime("%d.%m.%Y"),
-        "next_exam_name": "Türkiye Geneli 2027 LGS Deneme Sınavı",
+        "student_name": "Öğrenci", "grade": "", "parent_name": "Velimiz", "parent_phone": "", "parent_email": "",
+        "weekly_solved": 0, "correct": 0, "wrong": 0, "blank": 0, "active_days": 0,
+        "strong_topic": "", "weak_topic": "",
     }
 
 
@@ -7109,7 +7137,7 @@ def seviye_paket_onerisi(res: Dict[str, Any]) -> Optional[Dict[str, str]]:
         elif lvl == "orta":
             p = {"ad": "LGS Tüm Dersler", "fiyat": "3.990 ₺", "neden": "Orta seviyeyi İleri’ye taşımak için tüm derslerde düzenli pratik ve 40 soru çözümü."}
         else:
-            p = {"ad": "LGS + Koçluk", "fiyat": "14.900 ₺", "neden": "Konu iyi; şimdi hedef puan için haftalık koç planı ve birebir etüt."}
+            p = {"ad": "LGS + Koçluk", "fiyat": "17.900 ₺", "neden": "Konu iyi; şimdi hedef puan için haftalık koç planı ve birebir etüt."}
     elif g >= 9:
         if lvl == "temel":
             p = {"ad": f"YKS Tek Ders ({ders})", "fiyat": "2.490 ₺", "neden": f"{ders} dersindeki eksiklere odaklı çalışma ve soru çözümü."}
@@ -7660,147 +7688,6 @@ def render_student_xray_panel() -> None:
             navigate_to("Dijimentor")
 
 
-def render_parent_notification_center() -> None:
-    st.markdown("---")
-    st.markdown("### Veli Bilgilendirme & Otomatik Mesaj Merkezi")
-    st.caption(
-        "Veli bilgilendirme başlıkları altında otomatik mesaj taslağı oluşturun, "
-        "duyuru akışına ekleyin ve kurumsal DOCX olarak indirin."
-    )
-
-    stats = st.session_state["parent_student_stats"]
-    solved_safe = max(1, int(stats["weekly_solved"]))
-    acc_pct = round((int(stats["correct"]) / solved_safe) * 100, 1)
-
-    t_msg, t_feed, t_profile = st.tabs(["Mesaj Üreticisi", "Veli Duyuru Akışı", "Öğrenci & Veli Verileri"])
-
-    with t_msg:
-        c_left, c_right = st.columns([1.05, 1.35])
-        with c_left:
-            sel_cat = st.selectbox("Ana Konu Başlığı", list(PARENT_MESSAGE_TOPICS.keys()), key="pm_cat")
-            subtopics = PARENT_MESSAGE_TOPICS[sel_cat]["subtopics"]
-            sel_sub = st.selectbox("Alt Konu Başlığı", subtopics, key="pm_sub")
-            channel = st.radio("Mesaj Formatı", ["WhatsApp / Kurumsal Mesaj", "Kısa SMS"], horizontal=True, key="pm_ch")
-
-            raw_tpl = PARENT_MESSAGE_TOPICS[sel_cat]["templates"][sel_sub]
-            msg_text = raw_tpl.format(
-                parent_name=stats["parent_name"],
-                student_name=stats["student_name"],
-                grade=stats["grade"],
-                parent_email=stats["parent_email"],
-                weekly_solved=stats["weekly_solved"],
-                correct_count=stats["correct"],
-                wrong_count=stats["wrong"],
-                blank_count=stats["blank"],
-                accuracy=acc_pct,
-                mentor_completion=stats["mentor_completion"],
-                strong_topic=stats["strong_topic"],
-                weak_topic=stats["weak_topic"],
-                next_exam_date=stats["next_exam_date"],
-                next_exam_name=stats["next_exam_name"],
-                rem_questions=int(st.session_state.get("remaining_question_quota", 0)),
-                rem_mentor=int(st.session_state.get("remaining_coach_quota", 0)),
-            )
-
-            if channel == "Kısa SMS":
-                msg_text = (
-                    f"{BRAND_NAME} 2027: Sn. {stats['parent_name']}, {stats['student_name']} "
-                    f"({sel_sub}) haftalık {stats['weekly_solved']} soru, %{acc_pct} doğruluk, "
-                    f"Dijimentor %{stats['mentor_completion']} uyum."
-                )
-
-            if st.button("Veli Duyuru Akışına Ekle", key="pm_add_feed", width="stretch"):
-                st.session_state["parent_announcements"].insert(
-                    0,
-                    {
-                        "category": sel_cat,
-                        "subtopic": sel_sub,
-                        "body": msg_text,
-                        "date": datetime.now().strftime("%d.%m.%Y %H:%M"),
-                    },
-                )
-                record_activity("Veli Mesajı", f"{sel_sub} duyurusu eklendi")
-                st.success("Bilgilendirme mesajı Veli Duyuru Akışına eklendi.")
-
-        with c_right:
-            edited_msg = st.text_area("Hazır Veli Bilgilendirme Metni", value=msg_text, height=220, key="pm_body")
-            clean_tel = re.sub(r"\D", "", stats["parent_phone"])
-            encoded = urllib.parse.quote(edited_msg)
-            wa_url = f"https://wa.me/{clean_tel}?text={encoded}"
-            mail_url = (
-                f"mailto:{stats['parent_email']}?subject={urllib.parse.quote(f'{BRAND_NAME} - {sel_sub}')}&body={encoded}"
-            )
-
-            l1, l2 = st.columns(2)
-            l1.link_button("WhatsApp ile Gönder", wa_url, width="stretch")
-            l2.link_button("E-Posta ile Gönder", mail_url, width="stretch")
-
-            msg_docx = build_coach_docx(
-                title_meta=f"Veli Bilgilendirme: {sel_cat} > {sel_sub} | Öğrenci: {stats['student_name']}",
-                plan_text=edited_msg,
-            )
-            st.download_button(
-                label="Veli Mesajını DOCX İndir",
-                data=msg_docx,
-                file_name="veli_bilgilendirme_mesaji_2027.docx",
-                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                width="stretch",
-            )
-
-    with t_feed:
-        flt = st.selectbox("Kategoriye Göre Filtrele", ["Tümü"] + list(PARENT_MESSAGE_TOPICS.keys()), key="pm_flt")
-        items = [a for a in st.session_state["parent_announcements"] if flt == "Tümü" or a["category"] == flt]
-        for ann in items:
-            st.markdown(
-                f"""
-                <div class="kp-card">
-                    <div style="font-size:0.74rem;color:#64748B;font-weight:600;">
-                        {html.escape(ann['category'])} • {html.escape(ann['subtopic'])} • {html.escape(ann['date'])}
-                    </div>
-                    <div style="font-size:0.88rem;color:#0F172A;margin-top:0.35rem;white-space:pre-line;">
-                        {html.escape(ann['body'])}
-                    </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-    with t_profile:
-        with st.form("parent_profile_form"):
-            p1, p2 = st.columns(2)
-            with p1:
-                st_n = st.text_input("Öğrenci Adı Soyadı", value=stats["student_name"])
-                st_g = st.text_input("Sınıf / Düzey", value=stats["grade"])
-                pr_n = st.text_input("Veli Adı Soyadı", value=stats["parent_name"])
-                pr_ph = st.text_input("Veli Telefon", value=stats["parent_phone"])
-                pr_em = st.text_input("Veli E-Posta", value=stats["parent_email"])
-            with p2:
-                w_s = st.number_input("Haftalık Çözülen Soru", min_value=0, value=int(stats["weekly_solved"]))
-                c_c = st.number_input("Doğru Sayısı", min_value=0, value=int(stats["correct"]))
-                w_c = st.number_input("Yanlış Sayısı", min_value=0, value=int(stats["wrong"]))
-                m_c = st.slider("Dijimentor Plan Uyumu (%)", 0, 100, int(stats["mentor_completion"]))
-                wk_t = st.text_input("Pekiştirilmesi Gereken Kazanım", value=stats["weak_topic"])
-            if st.form_submit_button("Veli & Öğrenci Verilerini Güncelle", type="primary"):
-                stats.update(
-                    {
-                        "student_name": st_n,
-                        "grade": st_g,
-                        "parent_name": pr_n,
-                        "parent_phone": pr_ph,
-                        "parent_email": pr_em,
-                        "weekly_solved": int(w_s),
-                        "correct": int(c_c),
-                        "wrong": int(w_c),
-                        "blank": max(0, int(w_s) - (int(c_c) + int(w_c))),
-                        "mentor_completion": int(m_c),
-                        "weak_topic": wk_t,
-                    }
-                )
-                save_persisted_state()
-                record_activity("Veli Paneli", f"{st_n} verileri güncellendi")
-                st.success("Öğrenci ve veli verileri güncellendi.")
-
-
 # ==============================================================================
 # KVKK AYDINLATMA METNİ (geçici taslak; yayından önce hukukçuya kontrol ettirin)
 # Köşeli parantezli alanları BURADAN doldurun; metin kayıt formunda, tanıtım sayfasının
@@ -7818,9 +7705,9 @@ KVKK_BILGI: Dict[str, str] = {
     "eposta_saglayici": "[E-POSTA SAĞLAYICISI, ör. Google Workspace]",
     "eposta_ulke": "[ÜLKE]",
     # Supabase projesini oluştururken seçtiğin bölge (Project Settings > General'da yazar)
-    "supabase_bolge": "Almanya (Frankfurt veri merkezi)",
+    "supabase_bolge": "İrlanda (AWS eu-west-1 bölgesi)",
 }
-KVKK_GUNCELLEME = "27.11.2026"
+KVKK_GUNCELLEME = "27.12.2026"
 
 
 def kvkk_doldurulmus(key: str) -> str:
@@ -11244,11 +11131,8 @@ if "activity_log" not in st.session_state:
     p_logs = _persisted.get("activity_log")
     st.session_state.activity_log = p_logs if isinstance(p_logs, list) and p_logs else _default_activity_log()
 if "parent_student_stats" not in st.session_state:
-    p_stats = _persisted.get("parent_student_stats")
-    merged_stats = _default_parent_stats()
-    if isinstance(p_stats, dict):
-        merged_stats.update(p_stats)
-    st.session_state.parent_student_stats = merged_stats
+    # Eski kayıtlarda örnek (gerçek olmayan) değerler duruyor; okunmaz, hepsi refresh_live_stats ile hesaplanır.
+    st.session_state.parent_student_stats = _default_parent_stats()
 if "parent_announcements" not in st.session_state:
     p_ann = _persisted.get("parent_announcements")
     st.session_state.parent_announcements = p_ann if isinstance(p_ann, list) and p_ann else _default_parent_announcements()
@@ -11279,15 +11163,18 @@ def refresh_live_stats() -> Optional[int]:
             "correct": ws["correct"],
             "wrong": ws["wrong"],
             "blank": ws["blank"],
+            "active_days": ws["active_days"],
         }
     )
     if ROLE == "veli":
         stats["parent_name"] = USER["name"]
         stats["parent_email"] = USER["email"]
-        child_state = db.load_state(int(target)).get("parent_student_stats") or {}
-        for key in ("strong_topic", "weak_topic", "mentor_completion", "next_exam_date", "next_exam_name"):
-            if key in child_state:
-                stats[key] = child_state[key]
+    # Güçlü ve pekiştirilecek konu yalnızca çözülen test ve ödevlerden gelir; veri yoksa boş kalır
+    lv = db.student_levels(int(target))
+    good = [x for x in lv if x["accuracy"] >= 70]
+    weak = [x for x in lv if x["accuracy"] < 70]
+    stats["strong_topic"] = f"{good[-1]['outcome']} (%{round(good[-1]['accuracy'])})" if good else ""
+    stats["weak_topic"] = weak[0]["outcome"] if weak else ""
     return int(target)
 
 
@@ -11332,6 +11219,7 @@ with st.sidebar:
                 <div class="kp-user-role">{role_label(USER)}{(" · " + html.escape(USER["grade"])) if USER.get("grade") else ""}</div>
                 {_streak_html}</div>
         </div>
+        <a class="kk-site-link" href="{APP_PUBLIC_URL}" target="_blank" rel="noopener">← Tanıtım sitesine git</a>
         """,
         unsafe_allow_html=True,
     )
@@ -11432,13 +11320,28 @@ with st.sidebar:
                     st.session_state["confirm_reset_session"] = False
                     st.rerun()
 
+# Telefonda menüden sayfa seçilince menü kapansın (yoksa açılan sayfanın üstünü örter)
+try:
+    import streamlit.components.v1 as _menu_components
+    with st.sidebar:
+        _menu_components.html(
+            """<script>(function(){try{var P=window.parent,D=P.document;if(D.documentElement.dataset.kkMenu)return;
+            D.documentElement.dataset.kkMenu='1';
+            D.addEventListener('click',function(e){
+              if(P.innerWidth>768||!e.target.closest)return;
+              if(!e.target.closest('[data-testid="stSidebar"] [class*="st-key-nav_"] button'))return;
+              P.setTimeout(function(){var k=D.querySelector('[data-testid="stSidebarCollapseButton"] button');if(k)k.click()},250);
+            },true)}catch(x){}})();</script>""", height=0)
+except Exception:
+    pass
+
 # ==============================================================================
 # ÜST ŞERİT
 # ==============================================================================
 st.markdown(
     f"""
     <div class="kp-topbar">
-        <span class="kp-topbar-brand">Kurşun Kalem Dijital Okul</span>
+        <a class="kp-topbar-brand" href="{APP_PUBLIC_URL}" target="_blank" rel="noopener" title="Tanıtım sitesine git">Kurşun Kalem Dijital Okul</a>
         <span>{_support_line_html()}</span>
     </div>
     """,
@@ -11578,12 +11481,11 @@ def render_week_card(stats_now: Dict[str, Any], show_sticker: bool = True) -> No
             <div class="kp-preview-stats">
                 <div class="kp-preview-stat"><b>{_fmt(int(stats_now['weekly_solved']))}</b><span>çözülen soru</span></div>
                 <div class="kp-preview-stat"><b>%{acc_now}</b><span>doğruluk</span></div>
-                <div class="kp-preview-stat"><b>%{int(stats_now['mentor_completion'])}</b><span>plan uyumu</span></div>
+                <div class="kp-preview-stat"><b>{int(stats_now.get('active_days') or 0)} / 7</b><span>çalışılan gün</span></div>
             </div>
-            <div class="kp-meter" style="margin-bottom:0.9rem;"><span style="width:{int(stats_now['mentor_completion'])}%"></span></div>
-            <div class="kp-preview-row"><span>Güçlü alan</span><span>{html.escape(str(stats_now['strong_topic']))}</span></div>
-            <div class="kp-preview-row"><span>Pekiştirilecek</span><span>{html.escape(str(stats_now['weak_topic']))}</span></div>
-            <div class="kp-preview-row"><span>Sıradaki deneme</span><span>{html.escape(str(stats_now['next_exam_date']))}</span></div>
+            <div class="kp-meter" style="margin-bottom:0.9rem;"><span style="width:{acc_now}%"></span></div>
+            <div class="kp-preview-row"><span>Güçlü konu</span><span>{html.escape(str(stats_now['strong_topic'] or 'Test çözdükçe belli olur'))}</span></div>
+            <div class="kp-preview-row"><span>Pekiştirilecek</span><span>{html.escape(str(stats_now['weak_topic'] or 'Test çözdükçe belli olur'))}</span></div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -11834,6 +11736,95 @@ def load_into_portal(content: str) -> None:
     navigate_to("Öğrenci Portalı & Çözüm")
 
 
+def site_programs(grade: str) -> List[Dict[str, str]]:
+    """Tanıtım sitesindeki programlar (fiyatlar sitedekiyle aynı tutulmalı). Sınıf bilinmiyorsa başlangıç fiyatı yazılır."""
+    m = re.match(r"\s*(\d+)", str(grade or ""))
+    g = int(m.group(1)) if m else 0
+    if g in (5, 6, 7):
+        paket = ("5–7. Sınıf Tüm Dersler", "2.990 ₺", "okullar kapanana kadar")
+    elif g == 8:
+        paket = ("LGS Tüm Dersler", "3.990 ₺", "LGS’ye kadar")
+    elif g >= 11:
+        paket = ("TYT Tüm Dersler", "4.490 ₺", "YKS’ye kadar")
+    else:
+        paket = None if g else ("Dijital Paketler", "2.990 ₺", "’den başlayan fiyatlarla")
+    out = [{"ikon": "🎯", "renk": "#DBEAFE", "ad": "Birebir Koçluk", "fiyat": "2.490 ₺", "birim": "ayda",
+            "ne": "Koç öğretmen haftayı birlikte planlar, ayda 4 birebir online etüt yapar.", "url": "kocluk.html"},
+           {"ikon": "✏️", "renk": "#FEF3C7", "ad": "Kalemdaş", "fiyat": "3.400 ₺" if g >= 9 else "2.800 ₺",
+            "birim": "4 ders" if g else "’den başlayan, 4 ders",
+            "ne": "Takılınan konu birebir ve canlı anlatılır. Her dersten sonra veliye rapor gider.",
+            "url": "ozel-ders.html" + (f"?kademe={'lise' if g >= 9 else 'ortaokul'}" if g else "")}]
+    if g == 0 or g >= 8:
+        out.append({"ikon": "🔴", "renk": "#FFE4E6", "ad": "Canlı Sınıf", "fiyat": "1.490 ₺" if g in (0, 9, 10) else "1.990 ₺",
+                    "birim": "ayda" if g else "’den başlayan, ayda",
+                    "ne": "En fazla 20 kişilik grupla haftalık canlı ders. Ön kayıt açık ve ücretsiz.", "url": "canli-sinif.html"})
+    if paket:
+        out.append({"ikon": "📚", "renk": "#DCFCE7", "ad": paket[0], "fiyat": paket[1], "birim": paket[2],
+                    "ne": "Sorular, denemeler, hata defteri ve öğretmen çözümü tek pakette.", "url": "fiyatlar.html"})
+    return out
+
+
+def render_program_section(grade: str, veli: bool) -> None:
+    """Giriş yapan öğrenci ve veliye sitedeki programları gösterir (mağaza sürümünde satış gösterilmez)."""
+    if store_app_mode():
+        return
+    progs = site_programs(grade)
+    st.markdown(
+        '<h2 class="kp-section-title">' + ("Çocuğunuz için destek seçenekleri" if veli else "Daha fazla desteğe ihtiyacın olursa") + "</h2>"
+        '<p class="kp-section-sub">' + ("Fiyatlara KDV dahildir. Emin değilseniz bize yazın, birlikte bakalım." if veli
+                                        else "Beğendiğini velinle paylaş, birlikte karar verin. Fiyatlara KDV dahildir.") + "</p>",
+        unsafe_allow_html=True,
+    )
+    for col, (i, p) in zip(st.columns(len(progs)), enumerate(progs)):
+        with col:
+            with st.container(border=True, key=f"card_prog_{i}"):
+                st.markdown(
+                    f'''<div class="kk-prog"><span class="kk-prog-ikon" style="background:{p["renk"]}">{p["ikon"]}</span>
+                    <b>{html.escape(p["ad"])}</b><p>{html.escape(p["ne"])}</p>
+                    <div class="kk-prog-fiyat">{p["fiyat"]}<span>{"" if p["birim"].startswith("’") else " · "}{html.escape(p["birim"])}</span></div></div>''',
+                    unsafe_allow_html=True,
+                )
+                url = f"{APP_PUBLIC_URL}/{p['url']}"
+                st.link_button("Ayrıntılar", url, width="stretch")
+                if veli:
+                    wa = _whatsapp_link(f"Merhaba, {('çocuğum ' + grade + ' öğrencisi. ') if grade else ''}{p['ad']} hakkında bilgi almak istiyorum.")
+                else:
+                    wa = "https://wa.me/?text=" + urllib.parse.quote(f"{p['ad']} bana uygun olabilir, birlikte bakalım mı? {url}")
+                if wa:
+                    st.link_button("WhatsApp’tan sorun" if veli else "Velime gönder", wa, type="primary", width="stretch")
+
+
+def _step_html(no: int, done: bool, title: str, text: str) -> str:
+    mark = "✓" if done else str(no)
+    return (f'<div class="kk-adim{" tamam" if done else ""}"><i>{mark}</i><b>{html.escape(title)}</b><p>{html.escape(text)}</p></div>')
+
+
+def render_student_start(levels: List[Dict[str, Any]], parent_linked: bool) -> None:
+    """İlk girişte sıfırlar yerine ne yapacağını gösteren üç adım."""
+    with st.container(border=True, key="card_start"):
+        st.markdown('<h2 class="kp-section-title" style="font-size:1.45rem;">Buradan başla</h2>'
+                    '<p class="kp-section-sub">Üç küçük adım. Sonra burası senin ilerlemenle dolacak.</p>', unsafe_allow_html=True)
+        c1, c2, c3 = st.columns(3, gap="medium")
+        with c1:
+            st.markdown(_step_html(1, bool(levels), "Seviyeni gör", "Bir konu seç, 6 soruluk testi çöz. Birkaç dakika sürer."), unsafe_allow_html=True)
+            if st.button("Başka bir konuyu dene" if levels else "Seviye testine başla", key="start_level",
+                         type="secondary" if levels else "primary", width="stretch"):
+                navigate_to("Seviyem")
+        with c2:
+            st.markdown(_step_html(2, False, "Takıldığın konuyu izle", "Konuyu seç, sahne sahne ve sesli anlatılsın."), unsafe_allow_html=True)
+            if st.button("Animasyonlu ders aç", key="start_lesson", type="primary" if levels else "secondary", width="stretch"):
+                navigate_to("Animasyonlu Ders")
+        with c3:
+            code = str(USER.get("link_code") or "")
+            st.markdown(_step_html(3, parent_linked, "Velini bağla",
+                                   "Velin ilerlemeni kendi hesabından görüyor." if parent_linked else f"Bağlantı kodun: {code}. Velin ücretsiz hesabına bu kodu yazsın."),
+                        unsafe_allow_html=True)
+            if not parent_linked and code:
+                st.link_button("Kodu velime gönder", "https://wa.me/?text=" + urllib.parse.quote(
+                    f"Kurşun Kalem’de ilerlememi görmek için ücretsiz veli hesabı açıp şu kodu yazar mısın? Kodum: {code} "
+                    f"{APP_PUBLIC_URL}/uygulama.html?baslat=veli"), width="stretch")
+
+
 # ==============================================================================
 # 1. ANA SAYFA (role göre)
 # ==============================================================================
@@ -11845,7 +11836,10 @@ if current_page == "Ana Sayfa":
         prog = user_progress(USER["id"])
         due = gamify.due_reviews(st.session_state.get("error_notebook_2028", []))
         pending = [a for a in db.student_assignments(USER["id"]) if not a.get("submitted_at")]
-        greeting("Bugün de biraz ilerleyelim. Küçük adımlar, büyük netler.")
+        _levels = db.student_levels(USER["id"])
+        _yeni = prog["total_solved"] == 0 and not _levels and not pending   # henüz hiçbir şey yapmamış öğrenci
+        greeting("Hoş geldin! Önce seviyeni görelim, sonra eksiklerini kapatalım." if _yeni
+                 else "Bugün de biraz ilerleyelim. Küçük adımlar, büyük netler.")
         _new_ans = db.help_unseen_answers(USER["id"])
         if _new_ans:
             na1, na2 = st.columns([4, 1], vertical_alignment="center")
@@ -11856,64 +11850,72 @@ if current_page == "Ana Sayfa":
                 if st.button("Cevabı gör", key="home_help", type="primary", width="stretch"):
                     navigate_to("Öğretmene Sor")
 
-        t1, t2, t3 = st.columns(3, gap="medium")
-        with t1:
-            with st.container(border=True, key="card_today"):
-                goal_pct = min(100, round(100 * prog["solved_today"] / max(1, prog["goal"])))
-                done_txt = "Hedef tamam!" if goal_pct >= 100 else f"{prog['goal'] - prog['solved_today']} soru kaldı"
-                st.markdown(
-                    f"""
-                    <div class="kp-today-label">BUGÜNKÜ HEDEFİN</div>
-                    <div class="kp-today-big">{prog['solved_today']}<span> / {prog['goal']} soru</span></div>
-                    <div class="kp-meter" style="margin:0.6rem 0 0.4rem;"><span style="width:{goal_pct}%;background:#16A34A"></span></div>
-                    <div class="kp-today-sub">{done_txt} · <b>{prog['streak']} gün</b> seri</div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if st.button("Mini deneme çöz", key="home_go_exam", type="primary", width="stretch"):
-                    navigate_to("Öğrenci Portalı & Çözüm")
-        with t2:
-            with st.container(border=True, key="card_review"):
-                st.markdown(
-                    f"""
-                    <div class="kp-today-label">TEKRAR ZAMANI</div>
-                    <div class="kp-today-big">{len(due)}<span> soru</span></div>
-                    <div class="kp-today-sub" style="margin-top:0.55rem;">
-                    {"Hata defterinden bugün tekrar etmen gerekenler hazır." if due else "Bugün tekrar edilecek soru yok. Harika!"}
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if st.button("Tekrar testini başlat", key="home_review", width="stretch", disabled=not due):
-                    start_review_exam(due)
-        with t3:
-            with st.container(border=True, key="card_homework"):
-                st.markdown(
-                    f"""
-                    <div class="kp-today-label">ÖDEVLERİN</div>
-                    <div class="kp-today-big">{len(pending)}<span> bekleyen</span></div>
-                    <div class="kp-today-sub" style="margin-top:0.55rem;">
-                    {html.escape(pending[0]["title"] + " · " + pending[0]["class_name"]) if pending else "Bekleyen ödevin yok."}
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if st.button("Ödevi çöz" if pending else "Sınıfa katıl", key="home_homework", width="stretch"):
-                    if pending:
-                        start_assignment(pending[0])
-                    else:
-                        st.session_state["portal_tab_hint"] = "Ödevlerim"
-                        navigate_to("Öğrenci Portalı & Çözüm")
+        if prog["total_solved"] < 20 and not pending:
+            render_student_start(_levels, db.linked_parent_count(USER["id"]) > 0)
+            gap()
 
-        gap()
-        w_l, w_r = st.columns([1.2, 1.0], gap="large", vertical_alignment="center")
-        with w_l:
-            st.markdown('<h2 class="kp-section-title" style="font-size:1.3rem;">Son 7 gün</h2>', unsafe_allow_html=True)
-            render_week_chart(USER["id"], height=240)
-        with w_r:
-            render_week_card(stats_now)
+        # Hiç soru çözmemiş öğrenciye sıfırlarla dolu kartlar gösterilmez
+        if not _yeni:
+          t1, t2, t3 = st.columns(3, gap="medium")
+          with t1:
+              with st.container(border=True, key="card_today"):
+                  goal_pct = min(100, round(100 * prog["solved_today"] / max(1, prog["goal"])))
+                  done_txt = "Hedef tamam!" if goal_pct >= 100 else f"{prog['goal'] - prog['solved_today']} soru kaldı"
+                  st.markdown(
+                      f"""
+                      <div class="kp-today-label">BUGÜNKÜ HEDEFİN</div>
+                      <div class="kp-today-big">{prog['solved_today']}<span> / {prog['goal']} soru</span></div>
+                      <div class="kp-meter" style="margin:0.6rem 0 0.4rem;"><span style="width:{goal_pct}%;background:#16A34A"></span></div>
+                      <div class="kp-today-sub">{done_txt} · <b>{prog['streak']} gün</b> seri</div>
+                      """,
+                      unsafe_allow_html=True,
+                  )
+                  if st.button("Mini deneme çöz", key="home_go_exam", type="primary", width="stretch"):
+                      navigate_to("Öğrenci Portalı & Çözüm")
+          with t2:
+              with st.container(border=True, key="card_review"):
+                  st.markdown(
+                      f"""
+                      <div class="kp-today-label">TEKRAR ZAMANI</div>
+                      <div class="kp-today-big">{len(due)}<span> soru</span></div>
+                      <div class="kp-today-sub" style="margin-top:0.55rem;">
+                      {"Hata defterinden bugün tekrar etmen gerekenler hazır." if due else "Bugün tekrar edilecek soru yok. Harika!"}
+                      </div>
+                      """,
+                      unsafe_allow_html=True,
+                  )
+                  if st.button("Tekrar testini başlat", key="home_review", width="stretch", disabled=not due):
+                      start_review_exam(due)
+          with t3:
+              with st.container(border=True, key="card_homework"):
+                  st.markdown(
+                      f"""
+                      <div class="kp-today-label">ÖDEVLERİN</div>
+                      <div class="kp-today-big">{len(pending)}<span> bekleyen</span></div>
+                      <div class="kp-today-sub" style="margin-top:0.55rem;">
+                      {html.escape(pending[0]["title"] + " · " + pending[0]["class_name"]) if pending else "Bekleyen ödevin yok."}
+                      </div>
+                      """,
+                      unsafe_allow_html=True,
+                  )
+                  if st.button("Ödevi çöz" if pending else "Sınıfa katıl", key="home_homework", width="stretch"):
+                      if pending:
+                          start_assignment(pending[0])
+                      else:
+                          st.session_state["portal_tab_hint"] = "Ödevlerim"
+                          navigate_to("Öğrenci Portalı & Çözüm")
 
-        gap()
+          gap()
+          w_l, w_r = st.columns([1.2, 1.0], gap="large", vertical_alignment="center")
+          with w_l:
+              st.markdown('<h2 class="kp-section-title" style="font-size:1.3rem;">Son 7 gün</h2>', unsafe_allow_html=True)
+              render_week_chart(USER["id"], height=240)
+          with w_r:
+              render_week_card(stats_now)
+          gap()
+        if not bag_summary_global["total_count"]:
+            render_program_section(str(USER.get("grade") or ""), veli=False)
+            gap()
         # Sınıf seçici
         with st.container(border=True, key="card_grade"):
             sel_l, sel_r = st.columns([1.3, 1.0], vertical_alignment="center")
@@ -12039,7 +12041,7 @@ if current_page == "Ana Sayfa":
     # ---------------- VELİ ----------------
     elif ROLE == "veli":
         if not LIVE_STUDENT_ID:
-            greeting("Çocuğunuzun hesabını bağlayın, ilerlemesini buradan takip edin.")
+            greeting("Hoş geldiniz! Çocuğunuzun hesabını bağlayın, ilerlemesini buradan takip edin.")
             with st.container(border=True, key="card_link"):
                 st.markdown(
                     '<h2 class="kp-section-title" style="font-size:1.3rem;">Öğrenci bağla</h2>'
@@ -12057,10 +12059,32 @@ if current_page == "Ana Sayfa":
                             st.rerun()
                         except ValueError as exc:
                             st.error(str(exc))
+                a1, a2, a3 = st.columns(3, gap="medium")
+                a1.markdown(_step_html(1, False, "Çocuğunuz hesap açsın", "Ücretsizdir, kart bilgisi istenmez."), unsafe_allow_html=True)
+                a2.markdown(_step_html(2, False, "Kodunu size göndersin", "6 haneli kod ana sayfasında ve profilinde yazar."), unsafe_allow_html=True)
+                a3.markdown(_step_html(3, False, "Kodu yukarıya yazın", "Hesabı hemen bağlanır, veriler burada görünür."), unsafe_allow_html=True)
+                st.link_button("Çocuğuma hesap açma bağlantısını gönder", "https://wa.me/?text=" + urllib.parse.quote(
+                    "Kurşun Kalem’de ücretsiz öğrenci hesabını aç, sonra bağlantı kodunu bana gönder: "
+                    f"{APP_PUBLIC_URL}/uygulama.html?baslat=ogrenci"))
+            gap()
+            st.markdown(
+                '<h2 class="kp-section-title">Bağladığınızda neler göreceksiniz?</h2>'
+                '<div class="kk-gorecek">'
+                '<div><b>📈 Bu hafta ne çözdü?</b><p>Soru sayısı, doğruluk ve çalıştığı günler.</p></div>'
+                '<div><b>🔍 Nerede takılıyor?</b><p>Çözdüğü test ve ödevlere göre güçlü ve pekiştirilecek konular.</p></div>'
+                '<div><b>📝 Koçu ne diyor?</b><p>Koçluk alıyorsa öğretmenin haftalık notları.</p></div>'
+                '<div><b>📄 Aylık rapor</b><p>Gelişimi ay ay görün, indirin, yazdırın.</p></div></div>',
+                unsafe_allow_html=True,
+            )
+            gap()
+            render_program_section("", veli=True)
         else:
             child = db.get_user(LIVE_STUDENT_ID) or {}
             child_prog = user_progress(LIVE_STUDENT_ID)
             greeting(f"{child.get('name', 'Öğrenciniz')} bu hafta nasıl gidiyor, birlikte bakalım.")
+            if child_prog["total_solved"] == 0:
+                st.markdown('<div class="kp-banner kp-banner-hw"><b>Hesaplar bağlandı.</b> Çocuğunuz henüz soru çözmedi. '
+                            'İlk adım 6 soruluk seviye testi: çözdüğü anda sonuçları burada göreceksiniz.</div>', unsafe_allow_html=True)
             v1, v2, v3 = st.columns(3)
             v1.metric("Çalışma serisi", f"{child_prog['streak']} gün")
             v2.metric("Bugün çözülen", f"{child_prog['solved_today']} / {child_prog['goal']}")
@@ -12074,6 +12098,9 @@ if current_page == "Ana Sayfa":
                 render_week_card(stats_now, show_sticker=False)
             if st.button("Veli Takip Paneline git →", key="home_parent_panel", type="primary"):
                 navigate_to("Veli Takip Paneli")
+            if not db.active_coach_assignment(LIVE_STUDENT_ID) and not (db.load_state(LIVE_STUDENT_ID) or {}).get("active_plan"):
+                gap()
+                render_program_section(str(child.get("grade") or ""), veli=True)
         gap()
         render_countdown_section()
 
@@ -13057,13 +13084,14 @@ elif current_page == "Veli Takip Paneli":
             st.markdown(level_table_html(child_levels[:10]), unsafe_allow_html=True)
 
     st.markdown("#### Bu Hafta Ne Değişti?")
+    _bekleyen = [a for a in db.student_assignments(LIVE_STUDENT_ID) if not a.get("submitted_at")]
     w_c1, w_c2, w_c3 = st.columns(3)
     w_c1.markdown(
         f"""
         <div class="kp-card">
-            <div style="font-size:0.72rem;font-weight:700;color:#2563EB;">GÜÇLÜ KAZANIM</div>
-            <div style="font-weight:800;color:#1E2952;margin-top:0.25rem;">{html.escape(str(stats_now['strong_topic']))}</div>
-            <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">İsabet oranı istikrarlı biçimde yükseldi.</div>
+            <div style="font-size:0.72rem;font-weight:700;color:#2563EB;">GÜÇLÜ KONU</div>
+            <div style="font-weight:800;color:#1E2952;margin-top:0.25rem;">{html.escape(str(stats_now['strong_topic'] or 'Henüz belli değil'))}</div>
+            <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">{'Çözdüğü test ve ödevlere göre en yüksek doğruluk.' if stats_now['strong_topic'] else 'Seviye testi ya da ödev çözünce burada görünür.'}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -13071,9 +13099,9 @@ elif current_page == "Veli Takip Paneli":
     w_c2.markdown(
         f"""
         <div class="kp-card">
-            <div style="font-size:0.72rem;font-weight:700;color:#D97706;">RİSKLİ KAZANIM</div>
-            <div style="font-weight:800;color:#1E2952;margin-top:0.25rem;">{html.escape(str(stats_now['weak_topic']))}</div>
-            <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">Hata Defteri ve telafi seti ile takip ediliyor.</div>
+            <div style="font-size:0.72rem;font-weight:700;color:#D97706;">PEKİŞTİRİLECEK KONU</div>
+            <div style="font-weight:800;color:#1E2952;margin-top:0.25rem;">{html.escape(str(stats_now['weak_topic'] or 'Henüz belli değil'))}</div>
+            <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">{'Çözdüğü test ve ödevlere göre en çok tekrar isteyen konu.' if stats_now['weak_topic'] else 'Seviye testi ya da ödev çözünce burada görünür.'}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -13081,9 +13109,9 @@ elif current_page == "Veli Takip Paneli":
     w_c3.markdown(
         f"""
         <div class="kp-card">
-            <div style="font-size:0.72rem;font-weight:700;color:#059669;">SIRADAKİ DENEME</div>
-            <div style="font-weight:800;color:#1E2952;margin-top:0.25rem;">{html.escape(str(stats_now['next_exam_date']))}</div>
-            <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">{html.escape(str(stats_now['next_exam_name']))}</div>
+            <div style="font-size:0.72rem;font-weight:700;color:#059669;">BEKLEYEN ÖDEV</div>
+            <div style="font-weight:800;color:#1E2952;margin-top:0.25rem;">{len(_bekleyen)}</div>
+            <div style="font-size:0.8rem;color:#64748B;margin-top:0.2rem;">{html.escape(str(_bekleyen[0]['title'])) if _bekleyen else 'Teslim edilmemiş ödevi yok.'}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -13144,7 +13172,6 @@ elif current_page == "Veli Takip Paneli":
     if not reports.smtp_ready(smtp_cfg):
         st.caption("E-posta gönderimi için secrets.toml'a [smtp] bölümü eklenmeli. Her pazar otomatik gönderim için weekly_report.py betiğini zamanlayın.")
 
-    render_parent_notification_center()
 
 # ==============================================================================
 # 6. ÖĞRENCİ RÖNTGENİ
